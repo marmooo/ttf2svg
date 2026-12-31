@@ -86,6 +86,20 @@ export interface ClipBox {
   yMin: number;
   xMax: number;
   yMax: number;
+  variable?: boolean;
+}
+
+interface PaletteSource {
+  count: number;
+  entries: number;
+  records: Rgba[];
+  firsts: number[];
+}
+
+interface ClipRange {
+  start: number;
+  end: number;
+  box: ClipBox;
 }
 
 interface V0Layer {
@@ -96,23 +110,25 @@ interface V0Layer {
 export class ColrInfo {
   version: number;
   paletteCount: number;
-  #v0 = new Map<number, V0Layer[]>();
-  #v1 = new Map<number, Paint>();
-  #clips = new Map<number, ClipBox>();
-  // palettes[palette][entry]
-  #palettes: Rgba[][];
+  #v0: Map<number, { first: number; count: number }>;
+  #layers: V0Layer[];
+  #v1: Map<number, Paint>;
+  #clips: ClipRange[];
+  #palettes: PaletteSource;
 
   constructor(
     version: number,
-    palettes: Rgba[][],
-    v0: Map<number, V0Layer[]>,
+    palettes: PaletteSource,
+    v0: Map<number, { first: number; count: number }>,
+    layers: V0Layer[],
     v1: Map<number, Paint>,
-    clips: Map<number, ClipBox>,
+    clips: ClipRange[],
   ) {
     this.version = version;
     this.#palettes = palettes;
-    this.paletteCount = palettes.length;
+    this.paletteCount = palettes.count;
     this.#v0 = v0;
+    this.#layers = layers;
     this.#v1 = v1;
     this.#clips = clips;
   }
@@ -126,58 +142,89 @@ export class ColrInfo {
   }
 
   layersFor(glyphID: number): V0Layer[] | null {
-    return this.#v0.get(glyphID) ?? null;
+    const range = this.#v0.get(glyphID);
+    if (!range) return null;
+    return this.#layers.slice(range.first, range.first + range.count);
   }
 
   clipBoxFor(glyphID: number): ClipBox | null {
-    return this.#clips.get(glyphID) ?? null;
+    // Ranges are stored, not expanded per glyph: a crafted clip
+    // list with thousands of full-range records otherwise
+    // materializes tens of millions of map entries. Last record
+    // wins, as the previous map expansion behaved.
+    for (let i = this.#clips.length - 1; i >= 0; i--) {
+      const range = this.#clips[i];
+      if (glyphID >= range.start && glyphID <= range.end) return range.box;
+    }
+    return null;
   }
 
   // Palette color, "currentColor" for the foreground index
-  // 0xFFFF, or null when the index is out of range.
+  // 0xFFFF, or null when the index is out of range. Palettes are
+  // resolved lazily: materializing palettes x entries is
+  // quadratic in two u16 header fields.
   color(palette: number, index: number): Rgba | "currentColor" | null {
     if (index === 0xffff) return "currentColor";
-    return this.#palettes[palette]?.[index] ?? null;
+    const source = this.#palettes;
+    if (palette >= source.count || index >= source.entries) return null;
+    return source.records[source.firsts[palette] + index] ?? null;
   }
 
   // Glyph IDs whose outlines rendering this glyph needs (layer
   // glyphs and PaintGlyph targets, through PaintColrGlyph).
+  // Iterative with visited sets: shared subtrees (DAG paints)
+  // and long PaintColrGlyph chains otherwise expand
+  // exponentially or overflow the stack.
   referencedGlyphs(glyphID: number): Set<number> {
     const result = new Set<number>();
-    const walkGlyph = (id: number, seen: Set<number>) => {
-      if (seen.has(id)) return;
-      seen.add(id);
+    const seenGlyphs = new Set<number>();
+    const seenPaints = new Set<Paint>();
+    const glyphStack = [glyphID];
+    const paintStack: Paint[] = [];
+    while (glyphStack.length || paintStack.length) {
+      while (paintStack.length) {
+        const paint = paintStack.pop()!;
+        if (seenPaints.has(paint)) continue;
+        seenPaints.add(paint);
+        switch (paint.kind) {
+          case "layers":
+            paintStack.push(...paint.paints);
+            break;
+          case "glyph":
+            result.add(paint.glyphID);
+            paintStack.push(paint.paint);
+            break;
+          case "colrGlyph":
+            glyphStack.push(paint.glyphID);
+            break;
+          case "transform":
+            paintStack.push(paint.paint);
+            break;
+          case "composite":
+            paintStack.push(paint.source, paint.backdrop);
+            break;
+          default:
+            break;
+        }
+      }
+      const id = glyphStack.pop();
+      if (id === undefined || seenGlyphs.has(id)) continue;
+      seenGlyphs.add(id);
       const paint = this.#v1.get(id);
       if (paint) {
-        walkPaint(paint, seen);
+        paintStack.push(paint);
       } else {
-        for (const layer of this.#v0.get(id) ?? []) result.add(layer.glyphID);
+        const range = this.#v0.get(id);
+        if (range) {
+          for (
+            const layer of this.#layers.slice(
+              range.first,
+              range.first + range.count,
+            )
+          ) result.add(layer.glyphID);
+        }
       }
-    };
-    const walkPaint = (paint: Paint, seen: Set<number>) => {
-      switch (paint.kind) {
-        case "layers":
-          for (const child of paint.paints) walkPaint(child, seen);
-          break;
-        case "glyph":
-          result.add(paint.glyphID);
-          walkPaint(paint.paint, seen);
-          break;
-        case "colrGlyph":
-          walkGlyph(paint.glyphID, seen);
-          break;
-        case "transform":
-          walkPaint(paint.paint, seen);
-          break;
-        case "composite":
-          walkPaint(paint.source, seen);
-          walkPaint(paint.backdrop, seen);
-          break;
-        default:
-          break;
-      }
-    };
-    walkGlyph(glyphID, new Set());
+    }
     return result;
   }
 }
@@ -257,7 +304,7 @@ function parseCpalBuffer(
   view: DataView,
   offset: number,
   length: number,
-): Rgba[][] {
+): PaletteSource {
   const r = new Reader(view, offset, length);
   const numEntries = r.u16(2);
   const numPalettes = r.u16(4);
@@ -274,49 +321,51 @@ function parseCpalBuffer(
       a: view.getUint8(offset + o + 3) / 255,
     });
   }
-  const palettes: Rgba[][] = [];
-  for (let p = 0; p < numPalettes; p++) {
-    const first = r.u16(12 + p * 2);
-    const palette: Rgba[] = [];
-    for (let i = 0; i < numEntries; i++) {
-      palette.push(
-        records[first + i] ?? { r: 0, g: 0, b: 0, a: 1 },
-      );
-    }
-    palettes.push(palette);
-  }
-  return palettes;
+  const firsts: number[] = [];
+  for (let p = 0; p < numPalettes; p++) firsts.push(r.u16(12 + p * 2));
+  return { count: numPalettes, entries: numEntries, records, firsts };
 }
 
-function palettesFromTables(font: Font): Rgba[][] {
+function palettesFromTables(font: Font): PaletteSource {
   const cpal = font.tables.cpal;
-  if (!cpal) return [];
+  if (!cpal) return { count: 0, entries: 0, records: [], firsts: [] };
   const records = cpal.colorRecords.map((value) => ({
     b: (value >>> 24) & 0xff,
     g: (value >>> 16) & 0xff,
     r: (value >>> 8) & 0xff,
     a: (value & 0xff) / 255,
   }));
-  return cpal.colorRecordIndices.map((first) => {
-    const palette: Rgba[] = [];
-    for (let i = 0; i < cpal.numPaletteEntries; i++) {
-      palette.push(records[first + i] ?? { r: 0, g: 0, b: 0, a: 1 });
-    }
-    return palette;
-  });
+  return {
+    count: cpal.colorRecordIndices.length,
+    entries: cpal.numPaletteEntries,
+    records,
+    firsts: cpal.colorRecordIndices,
+  };
 }
 
 const MAX_PAINT_DEPTH = 64;
 
+// Shared paint offsets are memoized once the layer list is
+// parsed (PaintColrLayers resolution depends on it), and a node
+// budget caps amplification from crafted sharing: a 2.5 KB font
+// otherwise expands to millions of paint objects.
+const MAX_PAINT_NODES = 1_000_000;
+
 class PaintParser {
   #r: Reader;
   #layerPaints: Paint[] = [];
+  #memo = new Map<number, Paint>();
+  #memoize = false;
+  #nodes = 0;
   constructor(reader: Reader) {
     this.#r = reader;
   }
 
   parseLayerList(offset: number): void {
-    if (offset === 0) return;
+    if (offset === 0) {
+      this.#memoize = true;
+      return;
+    }
     const count = this.#r.u32(offset);
     for (let i = 0; i < count; i++) {
       const paintOffset = this.#r.u32(offset + 4 + i * 4);
@@ -326,6 +375,7 @@ class PaintParser {
           : this.parsePaint(offset + paintOffset, 0),
       );
     }
+    this.#memoize = true;
   }
 
   #colorLine(offset: number, variable: boolean): {
@@ -334,6 +384,10 @@ class PaintParser {
   } {
     const extend = this.#r.u8(offset);
     const count = this.#r.u16(offset + 1);
+    this.#nodes += count;
+    if (this.#nodes > MAX_PAINT_NODES) {
+      throw new Error("COLR paint graph is too large");
+    }
     const stops: ColorStop[] = [];
     // VarColorStop adds a varIndexBase (u32) per stop.
     const stride = variable ? 10 : 6;
@@ -353,6 +407,19 @@ class PaintParser {
     if (depth > MAX_PAINT_DEPTH) {
       throw new Error("COLR paint graph is nested too deeply");
     }
+    if (this.#memoize) {
+      const hit = this.#memo.get(offset);
+      if (hit) return hit;
+    }
+    if (++this.#nodes > MAX_PAINT_NODES) {
+      throw new Error("COLR paint graph is too large");
+    }
+    const paint = this.#parsePaint(offset, depth);
+    if (this.#memoize) this.#memo.set(offset, paint);
+    return paint;
+  }
+
+  #parsePaint(offset: number, depth: number): Paint {
     const r = this.#r;
     const format = r.u8(offset);
     const child = (rel: number) =>
@@ -515,7 +582,7 @@ class PaintParser {
         return {
           kind: "transform",
           paint,
-          matrix: [1, ky, kx, 1, -kx * cy, -ky * cx],
+          matrix: [1, ky, -kx, 1, kx * cy, -ky * cx],
           variable,
         };
       }
@@ -538,6 +605,12 @@ function parseColrBuffer(
 ): ColrInfo | null {
   const colrTable = tables.get("COLR");
   if (!colrTable) return null;
+  for (const tag of ["COLR", "CPAL"]) {
+    const table = tables.get(tag);
+    if (table && table.offset + table.length > buf.length) {
+      throw new Error("COLR table is truncated or corrupt");
+    }
+  }
   const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   const r = new Reader(view, colrTable.offset, colrTable.length);
   const version = r.u16(0);
@@ -545,23 +618,22 @@ function parseColrBuffer(
   const baseRecordsOffset = r.u32(4);
   const layerRecordsOffset = r.u32(8);
   const numLayerRecords = r.u16(12);
-  const v0 = new Map<number, V0Layer[]>();
+  const v0 = new Map<number, { first: number; count: number }>();
+  const layers: V0Layer[] = [];
   if (numBaseRecords > 0 && baseRecordsOffset !== 0) {
-    const layers: V0Layer[] = [];
     for (let i = 0; i < numLayerRecords; i++) {
       const o = layerRecordsOffset + i * 4;
       layers.push({ glyphID: r.u16(o), paletteIndex: r.u16(o + 2) });
     }
     for (let i = 0; i < numBaseRecords; i++) {
       const o = baseRecordsOffset + i * 6;
-      const glyphID = r.u16(o);
-      const first = r.u16(o + 2);
-      const count = r.u16(o + 4);
-      v0.set(glyphID, layers.slice(first, first + count));
+      // Store the range only: slicing per record is quadratic
+      // in crafted base/layer counts.
+      v0.set(r.u16(o), { first: r.u16(o + 2), count: r.u16(o + 4) });
     }
   }
   const v1 = new Map<number, Paint>();
-  const clips = new Map<number, ClipBox>();
+  const clips: ClipRange[] = [];
   if (version >= 1) {
     const baseGlyphListOffset = r.u32(14);
     const layerListOffset = r.u32(18);
@@ -596,19 +668,20 @@ function parseColrBuffer(
           yMin: r.i16(b + 3),
           xMax: r.i16(b + 5),
           yMax: r.i16(b + 7),
+          // ClipBox format 2 is the variable form (varIndexBase
+          // follows the box; default values are read here).
+          variable: r.u8(b) === 2,
         };
-        for (let glyphID = start; glyphID <= end; glyphID++) {
-          clips.set(glyphID, box);
-        }
+        if (start <= end) clips.push({ start, end, box });
       }
     }
   }
   const cpalTable = tables.get("CPAL");
   const palettes = cpalTable
     ? parseCpalBuffer(view, cpalTable.offset, cpalTable.length)
-    : [];
+    : { count: 0, entries: 0, records: [], firsts: [] };
   if (v0.size === 0 && v1.size === 0) return null;
-  return new ColrInfo(version, palettes, v0, v1, clips);
+  return new ColrInfo(version, palettes, v0, layers, v1, clips);
 }
 
 // Color information for a font, or null when it has no COLR
@@ -632,31 +705,34 @@ export function parseColr(font: Font, buffer?: Uint8Array): ColrInfo | null {
   }
   const colr = font.tables.colr;
   if (!colr || colr.baseGlyphRecords.length === 0) return null;
-  const v0 = new Map<number, V0Layer[]>();
+  const v0 = new Map<number, { first: number; count: number }>();
   for (const record of colr.baseGlyphRecords) {
-    v0.set(
-      record.glyphID,
-      colr.layerRecords.slice(
-        record.firstLayerIndex,
-        record.firstLayerIndex + record.numLayers,
-      ).map((layer) => ({
-        glyphID: layer.glyphID,
-        paletteIndex: layer.paletteIndex,
-      })),
-    );
+    v0.set(record.glyphID, {
+      first: record.firstLayerIndex,
+      count: record.numLayers,
+    });
   }
   return new ColrInfo(
     colr.version,
     palettesFromTables(font),
     v0,
+    colr.layerRecords,
     new Map(),
-    new Map(),
+    [],
   );
 }
 
 function fmt(value: number): string {
-  const rounded = Math.round(value * 1000) / 1000;
+  // Small values keep 6 decimals (a 0.0004 F2DOT14 scale must
+  // not round to 0); ordinary values stay at 3 so alphas read
+  // as 0.8, not 0.799988.
+  const places = value !== 0 && Math.abs(value) < 0.01 ? 1e6 : 1000;
+  const rounded = Math.round(value * places) / places;
   return String(rounded === 0 ? 0 : rounded);
+}
+
+function clampAlpha(alpha: number): number {
+  return Math.min(1, Math.max(0, alpha));
 }
 
 function hexColor(color: Rgba): string {
@@ -695,6 +771,10 @@ export interface ColorRendererOptions {
   variationActive?: boolean;
 }
 
+// Ids are unique across conversions too, so separately
+// generated single SVGs can be inlined into one page.
+let nextId = 0;
+
 export class ColorRenderer {
   #info: ColrInfo;
   #palette: number;
@@ -702,17 +782,12 @@ export class ColorRenderer {
   #pathForGlyph: (glyphID: number) => string;
   #warn: (message: string) => void;
   #variationActive: boolean;
-  #counter = 0;
+  #renderNodes = 0;
   #defs: string[] = [];
 
   constructor(info: ColrInfo, options: ColorRendererOptions) {
     this.#info = info;
     this.#palette = options.palette ?? 0;
-    if (this.#palette >= info.paletteCount) {
-      throw new Error(
-        `palette ${this.#palette} out of range: font has ${info.paletteCount} palette(s)`,
-      );
-    }
     this.#unitsPerEm = options.unitsPerEm;
     this.#pathForGlyph = options.pathForGlyph;
     this.#warn = options.warn ?? ((message) => console.warn(message));
@@ -720,7 +795,14 @@ export class ColorRenderer {
   }
 
   #id(prefix: string): string {
-    return `${prefix}${this.#counter++}`;
+    return `${prefix}${nextId++}`;
+  }
+
+  get #extent(): number {
+    // Solid/gradient/sweep paints are infinite planes until
+    // clipped; the finite proxy must survive shrinking
+    // transforms and far-off centers.
+    return Math.max(this.#unitsPerEm * 64, 1 << 20);
   }
 
   // SVG fragment for one color glyph in font coordinates, or
@@ -728,7 +810,19 @@ export class ColorRenderer {
   // unsupported (caller falls back to the plain outline).
   render(glyphID: number): string | null {
     if (!this.#info.hasColor(glyphID)) return null;
+    // Validated here, not in the constructor: plain glyphs of a
+    // color font must not fail on palette selection, and a COLR
+    // font without CPAL (foreground-only paints) still renders.
+    if (
+      this.#info.paletteCount > 0 &&
+      this.#palette >= this.#info.paletteCount
+    ) {
+      throw new Error(
+        `palette ${this.#palette} out of range: font has ${this.#info.paletteCount} palette(s)`,
+      );
+    }
     this.#defs = [];
+    this.#renderNodes = 0;
     const body = this.#renderGlyph(glyphID, new Set());
     if (body === null) return null;
     const defs = this.#defs.length ? `<defs>${this.#defs.join("")}</defs>` : "";
@@ -736,6 +830,10 @@ export class ColorRenderer {
   }
 
   #renderGlyph(glyphID: number, stack: Set<number>): string | null {
+    if (stack.size > 512) {
+      this.#warn("COLR glyph reference chain too deep; skipped");
+      return "";
+    }
     if (stack.has(glyphID)) {
       this.#warn(`COLR glyph ${glyphID} references itself; skipped`);
       return "";
@@ -751,7 +849,7 @@ export class ColorRenderer {
         stack.delete(glyphID);
         return null;
       }
-      body = this.#renderPaint(paint, stack);
+      body = this.#renderPaint(paint, stack, 0);
     } else {
       const layers = this.#info.layersFor(glyphID) ?? [];
       body = layers.map((layer) => {
@@ -762,12 +860,18 @@ export class ColorRenderer {
     }
     stack.delete(glyphID);
     const clip = this.#info.clipBoxFor(glyphID);
+    if (clip?.variable && this.#variationActive) {
+      this.#warn(
+        "Variable COLR clip box rendered at default values; " +
+          "variation deltas are not applied",
+      );
+    }
     if (clip && body) {
       const id = this.#id("clip");
       this.#defs.push(
         `<clipPath id="${id}"><rect x="${clip.xMin}" y="${clip.yMin}" ` +
-          `width="${clip.xMax - clip.xMin}" height="${
-            clip.yMax - clip.yMin
+          `width="${Math.max(0, clip.xMax - clip.xMin)}" height="${
+            Math.max(0, clip.yMax - clip.yMin)
           }"/></clipPath>`,
       );
       body = `<g clip-path="url(#${id})">${body}</g>`;
@@ -783,15 +887,15 @@ export class ColorRenderer {
         `COLR palette index ${paletteIndex} out of range; using black`,
       );
       return ` fill="#000000"${
-        alpha < 1 ? ` fill-opacity="${fmt(alpha)}"` : ""
+        clampAlpha(alpha) < 1 ? ` fill-opacity="${fmt(clampAlpha(alpha))}"` : ""
       }`;
     }
     if (color === "currentColor") {
       return ` fill="currentColor"${
-        alpha < 1 ? ` fill-opacity="${fmt(alpha)}"` : ""
+        clampAlpha(alpha) < 1 ? ` fill-opacity="${fmt(clampAlpha(alpha))}"` : ""
       }`;
     }
-    const total = color.a * alpha;
+    const total = color.a * clampAlpha(alpha);
     return ` fill="${hexColor(color)}"${
       total < 1 ? ` fill-opacity="${fmt(total)}"` : ""
     }`;
@@ -799,19 +903,24 @@ export class ColorRenderer {
 
   #stopAttrs(stop: ColorStop): string {
     const color = this.#info.color(this.#palette, stop.paletteIndex);
-    if (color === null || color === "currentColor") {
-      if (color === null) {
-        this.#warn(
-          `COLR palette index ${stop.paletteIndex} out of range; using black`,
-        );
-      }
-      // Gradient stops cannot be currentColor in SVG1.1 paint
-      // servers; black is the usual foreground assumption.
-      return `stop-color="#000000"${
-        stop.alpha < 1 ? ` stop-opacity="${fmt(stop.alpha)}"` : ""
+    if (color === "currentColor") {
+      return `stop-color="currentColor"${
+        clampAlpha(stop.alpha) < 1
+          ? ` stop-opacity="${fmt(clampAlpha(stop.alpha))}"`
+          : ""
       }`;
     }
-    const total = color.a * stop.alpha;
+    if (color === null) {
+      this.#warn(
+        `COLR palette index ${stop.paletteIndex} out of range; using black`,
+      );
+      return `stop-color="#000000"${
+        clampAlpha(stop.alpha) < 1
+          ? ` stop-opacity="${fmt(clampAlpha(stop.alpha))}"`
+          : ""
+      }`;
+    }
+    const total = color.a * clampAlpha(stop.alpha);
     return `stop-color="${hexColor(color)}"${
       total < 1 ? ` stop-opacity="${fmt(total)}"` : ""
     }`;
@@ -829,10 +938,13 @@ export class ColorRenderer {
     const first = stops[0].offset;
     const last = stops[stops.length - 1].offset;
     if (last <= first) {
+      // Hard edge at the shared offset: keep a unit span around
+      // it so gradient endpoints do not coincide (which renders
+      // as a degenerate gradient, not an edge).
       return {
-        stops: stops.map((stop) => ({ ...stop, offset: 0 })),
-        first,
-        last: first,
+        stops: stops.map((stop) => ({ ...stop, offset: 0.5 })),
+        first: first - 0.5,
+        last: first + 0.5,
       };
     }
     return {
@@ -855,6 +967,10 @@ export class ColorRenderer {
     if (paint.stops.length === 0) {
       this.#warn("COLR gradient with no color stops; using black");
       return ` fill="#000000"`;
+    }
+    if (paint.stops.length === 1) {
+      // One stop colors the entire color line.
+      return this.#solidFillAttrs(paint.stops[0]);
     }
     const id = this.#id("grad");
     const { stops, first, last } = this.#normalizedStops(paint.stops);
@@ -967,35 +1083,42 @@ export class ColorRenderer {
 
   // Sweep gradient as flat wedges; the caller clips to the glyph.
   #sweepWedges(paint: Extract<Paint, { kind: "sweep" }>): string {
+    const span0 = paint.endAngle - paint.startAngle;
+    if (span0 === 0 && paint.extend !== 0) return "";
     const segments = 180;
-    const radius = this.#unitsPerEm * 4;
+    const radius = this.#extent;
     const [cx, cy] = paint.center;
     const span = paint.endAngle - paint.startAngle;
     let out = "";
     for (let i = 0; i < segments; i++) {
       const a0 = (i / segments) * Math.PI * 2;
-      // Slight overlap hides anti-aliased seams between wedges.
-      const a1 = ((i + 1.25) / segments) * Math.PI * 2;
+      // No overlap: overlapping wedges double-composite
+      // translucent sweeps into visible bands.
+      const a1 = ((i + 1) / segments) * Math.PI * 2;
       const midDeg = ((i + 0.5) / segments) * 360;
       const t = span === 0
         ? (midDeg < paint.startAngle ? 0 : 1)
         : (midDeg - paint.startAngle) / span;
       const color = this.#sampleColorLine(paint.stops, paint.extend, t);
+      const foreground = paint.stops.length > 0 &&
+        paint.stops.every((stop) => stop.paletteIndex === 0xffff);
       const x0 = cx + radius * Math.cos(a0);
       const y0 = cy + radius * Math.sin(a0);
       const x1 = cx + radius * Math.cos(a1);
       const y1 = cy + radius * Math.sin(a1);
       out += `<path d="M${fmt(cx)} ${fmt(cy)}L${fmt(x0)} ${fmt(y0)}L${
         fmt(x1)
-      } ${fmt(y1)}Z" fill="${hexColor(color)}"${
-        color.a < 1 ? ` fill-opacity="${fmt(color.a)}"` : ""
+      } ${fmt(y1)}Z" fill="${foreground ? "currentColor" : hexColor(color)}"${
+        clampAlpha(color.a) < 1
+          ? ` fill-opacity="${fmt(clampAlpha(color.a))}"`
+          : ""
       }/>`;
     }
     return out;
   }
 
   #bigRect(fillAttrs: string): string {
-    const e = this.#unitsPerEm * 2;
+    const e = this.#extent;
     return `<rect x="${-e}" y="${-e}" width="${e * 2}" height="${
       e * 2
     }"${fillAttrs}/>`;
@@ -1011,19 +1134,21 @@ export class ColorRenderer {
   #maskGroup(maskBody: string, body: string, invert = false): string {
     if (!body) return "";
     const id = this.#id("mask");
-    const e = this.#unitsPerEm * 4;
+    const e = this.#extent;
     let content = maskBody;
     if (invert) {
       const filterId = this.#id("inv");
       this.#defs.push(
-        `<filter id="${filterId}" x="-200%" y="-200%" width="500%" height="500%">` +
+        `<filter id="${filterId}" filterUnits="userSpaceOnUse" x="${-e}" y="${-e}" width="${
+          e * 2
+        }" height="${e * 2}">` +
           `<feColorMatrix type="matrix" values="0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 -1 1"/>` +
           `</filter>`,
       );
       content = `<g filter="url(#${filterId})">${maskBody}</g>`;
     }
     this.#defs.push(
-      `<mask id="${id}" mask-type="alpha" maskUnits="userSpaceOnUse" ` +
+      `<mask id="${id}" mask-type="alpha" style="mask-type:alpha" maskUnits="userSpaceOnUse" ` +
         `x="${-e}" y="${-e}" width="${e * 2}" height="${
           e * 2
         }">${content}</mask>`,
@@ -1031,13 +1156,21 @@ export class ColorRenderer {
     return `<g mask="url(#${id})">${body}</g>`;
   }
 
+  #plusGroup(first: string, second: string): string {
+    if (!first) return second;
+    if (!second) return first;
+    return `<g style="isolation:isolate">${first}` +
+      `<g style="mix-blend-mode:plus-lighter">${second}</g></g>`;
+  }
+
   #renderComposite(
     paint: Extract<Paint, { kind: "composite" }>,
     stack: Set<number>,
+    depth: number,
   ): string {
     const mode = paint.mode;
-    const backdrop = () => this.#renderPaint(paint.backdrop, stack);
-    const source = () => this.#renderPaint(paint.source, stack);
+    const backdrop = () => this.#renderPaint(paint.backdrop, stack, depth + 1);
+    const source = () => this.#renderPaint(paint.source, stack, depth + 1);
     switch (mode) {
       case 0: // CLEAR
         return "";
@@ -1057,13 +1190,22 @@ export class ColorRenderer {
         return this.#maskGroup(backdrop(), source(), true);
       case 8: // DEST_OUT
         return this.#maskGroup(source(), backdrop(), true);
-      case 9: // SRC_ATOP
-        return backdrop() + this.#maskGroup(backdrop(), source());
+      case 9: // SRC_ATOP: S*ad + D*(1-as), terms added, not
+        // src-overed (which double-counts partial alpha).
+        return this.#plusGroup(
+          this.#maskGroup(source(), backdrop(), true),
+          this.#maskGroup(backdrop(), source()),
+        );
       case 10: // DEST_ATOP
-        return source() + this.#maskGroup(source(), backdrop());
+        return this.#plusGroup(
+          this.#maskGroup(backdrop(), source(), true),
+          this.#maskGroup(source(), backdrop()),
+        );
       case 11: // XOR
-        return this.#maskGroup(backdrop(), source(), true) +
-          this.#maskGroup(source(), backdrop(), true);
+        return this.#plusGroup(
+          this.#maskGroup(backdrop(), source(), true),
+          this.#maskGroup(source(), backdrop(), true),
+        );
       case 12: // PLUS
         return `<g style="isolation:isolate">${backdrop()}` +
           `<g style="mix-blend-mode:plus-lighter">${source()}</g></g>`;
@@ -1081,16 +1223,25 @@ export class ColorRenderer {
     }
   }
 
-  #renderPaint(paint: Paint, stack: Set<number>): string {
+  #warnVariable(paint: Paint): void {
     if ("variable" in paint && paint.variable && this.#variationActive) {
       this.#warn(
         "Variable COLR paint rendered at default values; " +
           "variation deltas are not applied",
       );
     }
+  }
+
+  #renderPaint(paint: Paint, stack: Set<number>, depth: number): string {
+    if (depth > 512 || ++this.#renderNodes > 200_000) {
+      throw new Error("COLR paint graph expansion is too large");
+    }
+    this.#warnVariable(paint);
     switch (paint.kind) {
       case "layers":
-        return paint.paints.map((child) => this.#renderPaint(child, stack))
+        return paint.paints.map((child) =>
+          this.#renderPaint(child, stack, depth + 1)
+        )
           .join("");
       case "solid":
         return this.#bigRect(this.#fillAttrs(paint.paletteIndex, paint.alpha));
@@ -1103,6 +1254,7 @@ export class ColorRenderer {
         const d = this.#pathForGlyph(paint.glyphID);
         if (!d) return "";
         const inner = paint.paint;
+        this.#warnVariable(inner);
         if (inner.kind === "solid") {
           return `<path d="${d}"${
             this.#fillAttrs(inner.paletteIndex, inner.alpha)
@@ -1111,12 +1263,12 @@ export class ColorRenderer {
         if (inner.kind === "linear" || inner.kind === "radial") {
           return `<path d="${d}"${this.#gradientFill(inner)}/>`;
         }
-        return this.#clipGroup(d, this.#renderPaint(inner, stack));
+        return this.#clipGroup(d, this.#renderPaint(inner, stack, depth + 1));
       }
       case "colrGlyph":
         return this.#renderGlyph(paint.glyphID, stack) ?? "";
       case "transform": {
-        const body = this.#renderPaint(paint.paint, stack);
+        const body = this.#renderPaint(paint.paint, stack, depth + 1);
         if (!body) return "";
         const [a, b, c, d, e, f] = paint.matrix;
         if (a === 1 && b === 0 && c === 0 && d === 1 && e === 0 && f === 0) {
@@ -1127,7 +1279,7 @@ export class ColorRenderer {
         } ${fmt(f)})">${body}</g>`;
       }
       case "composite":
-        return this.#renderComposite(paint, stack);
+        return this.#renderComposite(paint, stack, depth);
       case "unsupported":
         this.#warn(`Unsupported COLR paint format ${paint.format}; skipped`);
         return "";

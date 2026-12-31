@@ -1053,3 +1053,191 @@ Deno.test("COLR: full conversion ids are unique, XML is well-formed", () => {
     assert(line.startsWith('<glyph unicode="'), line);
   }
 });
+
+import { ColorRenderer, ColrInfo, parseColr } from "./src/colr.ts";
+import type { Paint } from "./src/colr.ts";
+
+function manualRenderer(paint: Paint, clips = []) {
+  const info = new ColrInfo(
+    1,
+    {
+      count: 1,
+      entries: 2,
+      records: [
+        { r: 255, g: 0, b: 0, a: 1 },
+        { r: 0, g: 0, b: 255, a: 1 },
+      ],
+      firsts: [0],
+    },
+    new Map(),
+    [],
+    new Map([[1, paint]]),
+    clips,
+  );
+  return new ColorRenderer(info, {
+    unitsPerEm: 1000,
+    pathForGlyph: () => "M0 0L600 0L600 700L0 700Z",
+    warn: () => {},
+  });
+}
+
+Deno.test("COLR audit: zero-range and single-stop gradients", () => {
+  const hard = manualRenderer({
+    kind: "glyph",
+    glyphID: 1,
+    paint: {
+      kind: "linear",
+      extend: 0,
+      stops: [
+        { offset: 0.5, paletteIndex: 0, alpha: 1 },
+        { offset: 0.5, paletteIndex: 1, alpha: 1 },
+      ],
+      p0: [0, 350],
+      p1: [600, 350],
+      p2: [0, 700],
+    },
+  }).render(1)!;
+  // Hard edge at x=300, not a degenerate x1=x2 gradient.
+  assert(hard.includes('x1="0"') && hard.includes('x2="600"'), hard);
+  assertEquals(
+    [...hard.matchAll(/<stop offset="([^"]*)"/g)].map((m) => m[1]),
+    ["0.5", "0.5"],
+  );
+  const single = manualRenderer({
+    kind: "glyph",
+    glyphID: 1,
+    paint: {
+      kind: "radial",
+      extend: 0,
+      stops: [{ offset: 0.5, paletteIndex: 0, alpha: 1 }],
+      c0: [300, 350],
+      r0: 50,
+      c1: [300, 350],
+      r1: 400,
+    },
+  }).render(1)!;
+  assert(single.includes('fill="#ff0000"'), single);
+  assert(!single.includes("<radialGradient"), single);
+});
+
+Deno.test("COLR audit: foreground stops, alpha clamp, atop, sweep", () => {
+  const fg = manualRenderer({
+    kind: "glyph",
+    glyphID: 1,
+    paint: {
+      kind: "linear",
+      extend: 0,
+      stops: [
+        { offset: 0, paletteIndex: 0xffff, alpha: -1 },
+        { offset: 1, paletteIndex: 0, alpha: 1 },
+      ],
+      p0: [0, 0],
+      p1: [600, 0],
+      p2: [0, 700],
+    },
+  }).render(1)!;
+  assert(fg.includes('stop-color="currentColor"'), fg);
+  assert(fg.includes('stop-opacity="0"'), fg);
+  assert(!fg.includes('="-'), fg);
+  const atop = manualRenderer({
+    kind: "composite",
+    mode: 9,
+    source: { kind: "solid", paletteIndex: 0, alpha: 0.5 },
+    backdrop: { kind: "solid", paletteIndex: 1, alpha: 0.5 },
+  }).render(1)!;
+  assert(atop.includes("mix-blend-mode:plus-lighter"), atop);
+  const sweep0 = manualRenderer({
+    kind: "sweep",
+    extend: 1,
+    stops: [
+      { offset: 0, paletteIndex: 0, alpha: 1 },
+      { offset: 1, paletteIndex: 1, alpha: 1 },
+    ],
+    center: [300, 350],
+    startAngle: 45,
+    endAngle: 45,
+  }).render(1);
+  assertEquals(sweep0, "");
+});
+
+Deno.test("COLR audit: palette, ids, no-CPAL and expansion guards", () => {
+  // Plain glyph of a color font ignores palette range.
+  assert(colrLine("G", { palette: 99 }).endsWith("/>"));
+  // Separate single-SVG generations do not reuse ids.
+  const b = ttf2svg(colrFont, { text: "B" })[0]!;
+  const c = ttf2svg(colrFont, { text: "C" })[0]!;
+  const idsOf = (svg: string) =>
+    new Set([...svg.matchAll(/ id="([^"]*)"/g)].map((m) => m[1]));
+  for (const id of idsOf(b)) assert(!idsOf(c).has(id), id);
+  // COLR without CPAL still converts (foreground/black fallback).
+  const noCpal = colrFont.slice();
+  const tagAt = noCpal.findIndex((_, i) =>
+    String.fromCharCode(...noCpal.subarray(i, i + 4)) === "CPAL"
+  );
+  noCpal.set(new TextEncoder().encode("XXXX"), tagAt);
+  assert(ttf2svgFont(noCpal, { text: "AG" }).includes("<glyph"));
+  // Cyclic shared paint hits the expansion budget, not a hang.
+  const cyclic: Paint = { kind: "layers", paints: [] };
+  (cyclic as { paints: Paint[] }).paints.push(cyclic, cyclic);
+  assertThrows(
+    () => manualRenderer(cyclic).render(1),
+    Error,
+    "expansion is too large",
+  );
+  // Deep PaintColrGlyph chain degrades instead of overflowing.
+  const paints = new Map<number, Paint>();
+  for (let i = 1; i <= 600; i++) {
+    paints.set(i, { kind: "colrGlyph", glyphID: i + 1 });
+  }
+  const info = new ColrInfo(
+    1,
+    { count: 0, entries: 0, records: [], firsts: [] },
+    new Map(),
+    [],
+    paints,
+    [],
+  );
+  const renderer = new ColorRenderer(info, {
+    unitsPerEm: 1000,
+    pathForGlyph: () => "",
+    warn: () => {},
+  });
+  assertEquals(renderer.render(1), "");
+  assertEquals(info.referencedGlyphs(1).size, 0);
+});
+
+Deno.test("COLR audit: PaintSkew x-angle sign", () => {
+  // Minimal font: table directory + COLR v1 with one
+  // PaintSkew(x=30deg) over PaintSolid, no CPAL.
+  const colr = new Uint8Array(34 + 10 + 8 + 5);
+  const view = new DataView(colr.buffer);
+  view.setUint16(0, 1); // version
+  view.setUint32(14, 34); // baseGlyphListOffset
+  view.setUint32(34, 1); // count
+  view.setUint16(38, 1); // glyphID
+  view.setUint32(40, 10); // paint offset from list start
+  const paintAt = 44;
+  colr[paintAt] = 28; // PaintSkew
+  colr[paintAt + 3] = 8; // child offset (u24)
+  view.setInt16(paintAt + 4, Math.round(30 / 180 * 16384));
+  colr[paintAt + 8] = 2; // PaintSolid
+  view.setUint16(paintAt + 9, 0xffff);
+  view.setInt16(paintAt + 11, 16384);
+  const font = new Uint8Array(28 + colr.length);
+  font.set(new TextEncoder().encode("\x00\x01\x00\x00"), 0);
+  const fv = new DataView(font.buffer);
+  fv.setUint16(4, 1);
+  font.set(new TextEncoder().encode("COLR"), 12);
+  fv.setUint32(20, 28);
+  fv.setUint32(24, colr.length);
+  font.set(colr, 28);
+  const info = parseColr({ tables: {} } as Font, font)!;
+  const renderer = new ColorRenderer(info, {
+    unitsPerEm: 1000,
+    pathForGlyph: () => "M0 0L1 0L1 1Z",
+    warn: () => {},
+  });
+  const out = renderer.render(1)!;
+  assert(out.includes("matrix(1 0 -0.577"), out);
+  assert(out.includes('fill="currentColor"'), out);
+});

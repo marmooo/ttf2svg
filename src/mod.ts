@@ -229,6 +229,21 @@ function colrInfo(font: Font, options: Options): ColrInfo | null {
   return info;
 }
 
+// Variable COLR paints render at defaults; warn only when the
+// selected instance actually differs from the default instance.
+function variationIsNonDefault(font: Font, options: Options): boolean {
+  if (!options.variation || !font.tables.fvar) return false;
+  const coords = typeof options.variation === "string"
+    ? parseVariation(options.variation)
+    : options.variation;
+  return font.tables.fvar.axes.some((axis) => {
+    const value = coords[axis.tag] ?? coords[axis.tag.trim()];
+    return value !== undefined &&
+      Math.min(axis.maxValue, Math.max(axis.minValue, value)) !==
+        axis.defaultValue;
+  });
+}
+
 function colorRenderer(
   font: Font,
   options: Options,
@@ -240,7 +255,7 @@ function colorRenderer(
     palette: options.palette,
     unitsPerEm: font.unitsPerEm,
     pathForGlyph,
-    variationActive: options.variation !== undefined,
+    variationActive: variationIsNonDefault(font, options),
     warn: (message) => {
       if (warned.has(message)) return;
       warned.add(message);
