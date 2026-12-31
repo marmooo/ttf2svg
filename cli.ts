@@ -1,6 +1,16 @@
-import { Command, Option } from "commander";
-import { parseVariation, ttf2svg, ttf2svgFont } from "./mod.ts";
+import { Command, InvalidArgumentError, Option } from "commander";
+import { ttf2svgChunks, ttf2svgFontChunks } from "./mod.ts";
 import type { Options } from "./mod.ts";
+
+// Number() alone turned "--glyph-height abc" into NaN viewBox
+// values; reject non-numbers at parse time with the raw input.
+function parseNumber(value: string): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) {
+    throw new InvalidArgumentError(`not a number: "${value}"`);
+  }
+  return num;
+}
 
 const program = new Command();
 program
@@ -40,12 +50,12 @@ program
   .option(
     "--glyph-height <number>",
     "Glyph height when outputting as SVG",
-    Number,
+    parseNumber,
   )
   .option(
     "--translate-y <number>",
     "Glyph translateY when outputting as SVG",
-    Number,
+    parseNumber,
   )
   .addOption(
     new Option(
@@ -63,7 +73,6 @@ program
   .option(
     "--variation <string>",
     "variation instance for variable fonts, e.g. wght=700,opsz=14",
-    parseVariation,
   )
   .option(
     "--remove-ivd",
@@ -81,28 +90,54 @@ try {
   console.error(error instanceof Error ? error.message : error);
   Deno.exit(1);
 }
+
+// Output is streamed chunk by chunk: a full conversion of a
+// large font is tens of MB, and building it as one string (plus
+// console.log's copy) multiplies peak memory. The byte stream
+// is identical to the previous console.log output, trailing
+// newline included.
+const encoder = new TextEncoder();
+function write(text: string): void {
+  Deno.stdout.writeSync(encoder.encode(text));
+}
+
 try {
   if (options.font) {
-    const result = ttf2svgFont(font, options);
-    console.log(result);
+    for (const chunk of ttf2svgFontChunks(font, options)) write(chunk);
+    write("\n");
   } else {
-    const svgs = ttf2svg(font, options);
-    if (svgs.length == 1) {
-      console.log(svgs[0] ?? "");
+    const svgs = ttf2svgChunks(font, options)[Symbol.iterator]();
+    const first = svgs.next();
+    const second = first.done ? { done: true as const } : svgs.next();
+    if (second.done) {
+      // Single glyph (possibly blank): just the SVG.
+      write((first.done ? "" : first.value ?? "") + "\n");
     } else {
-      const html = `<!doctype html>
+      write(`<!doctype html>
 <html lang="en">
 <head>
   <title>SVG</title>
 </head>
 <body>
-${svgs.filter((svg) => svg !== undefined).join("\n")}
-</body>
-</html>`;
-      console.log(html);
+`);
+      let separator = "";
+      for (const svg of [first.value, second.value]) {
+        if (svg === undefined) continue;
+        write(separator + svg);
+        separator = "\n";
+      }
+      for (let next = svgs.next(); !next.done; next = svgs.next()) {
+        if (next.value === undefined) continue;
+        write(separator + next.value);
+        separator = "\n";
+      }
+      write("\n</body>\n</html>\n");
     }
   }
 } catch (error) {
+  // Downstream closed the pipe (e.g. `| head`): stop quietly
+  // instead of dumping a stack trace.
+  if (error instanceof Deno.errors.BrokenPipe) Deno.exit(0);
   console.error(error instanceof Error ? error.message : error);
   Deno.exit(1);
 }

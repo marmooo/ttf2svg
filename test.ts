@@ -2,11 +2,15 @@ import {
   collectIvdEntries,
   filterGlyphs,
   font2svgFont,
+  font2svgFontChunks,
   parse,
   parseVariation,
   toGlyphTags,
+  toSVG,
   ttf2svg,
+  ttf2svgChunks,
   ttf2svgFont,
+  ttf2svgFontChunks,
 } from "./mod.ts";
 import type { Font, Glyph, Options } from "./mod.ts";
 import { parseLigatures } from "./ligature.ts";
@@ -623,4 +627,244 @@ Deno.test("viewBox: metrics / expand / uniform", () => {
     "-66 0 556 2048",
     "0 0 1336 2048",
   ]);
+});
+
+// --- Third audit regressions ---
+
+Deno.test("third audit: code selector maps code points, no shaping", () => {
+  // stringToGlyphs shaped f+i into the U+FB01 ligature glyph;
+  // explicit code points must select f and i themselves.
+  const lines = glyphLines(
+    ttf2svgFont(roboto, { code: "102,105", removeLigatures: true }),
+  );
+  assertEquals(lines.length, 2);
+  assert(lines[0].startsWith('<glyph unicode="f"'), lines[0]);
+  assert(lines[1].startsWith('<glyph unicode="i"'), lines[1]);
+  // text keeps shaping (icon fonts select by ligature name).
+  assertEquals(
+    filterGlyphs(parse(roboto.slice().buffer as ArrayBuffer), { text: "fi" })
+      .length,
+    1,
+  );
+});
+
+Deno.test("third audit: multiple selectors and invalid options throw", () => {
+  assertThrows(
+    () => ttf2svgFont(roboto, { text: "a", code: "98" }),
+    Error,
+    "Only one glyph selector",
+  );
+  assertThrows(
+    () => ttf2svg(roboto, { text: "a", metrics: "bogus" as never }),
+    Error,
+    'Invalid metrics "bogus"',
+  );
+  assertThrows(
+    () => ttf2svg(roboto, { text: "a", viewBox: "bogus" as never }),
+    Error,
+    'Invalid viewBox "bogus"',
+  );
+  assertThrows(
+    () => ttf2svg(roboto, { text: "a", glyphHeight: "abc" }),
+    Error,
+    "Invalid glyphHeight",
+  );
+  assertThrows(
+    () => ttf2svg(roboto, { text: "a", glyphHeight: -5 }),
+    Error,
+    "Invalid glyphHeight",
+  );
+  assertThrows(
+    () => ttf2svg(roboto, { text: "a", translateY: NaN }),
+    Error,
+    "Invalid translateY",
+  );
+  assertThrows(
+    () => ttf2svg(roboto, { text: "a", width: NaN }),
+    Error,
+    "Invalid width",
+  );
+});
+
+Deno.test("third audit: selector file whitespace handling", () => {
+  const dir = Deno.makeTempDirSync();
+  try {
+    // A whitespace-only code line used to become U+0000.
+    Deno.writeTextFileSync(`${dir}/code.txt`, "97\n \n98\n");
+    assertThrows(
+      () => ttf2svgFont(roboto, { codeFile: `${dir}/code.txt` }),
+      Error,
+      "Invalid code point",
+    );
+    // Glyph names have no spaces: stray whitespace is trimmed.
+    Deno.writeTextFileSync(`${dir}/name.txt`, "home \n");
+    assertEquals(
+      filterGlyphs(parse(materialIcons.slice().buffer as ArrayBuffer), {
+        nameFile: `${dir}/name.txt`,
+      }).length,
+      1,
+    );
+    assertEquals(
+      filterGlyphs(parse(materialIcons.slice().buffer as ArrayBuffer), {
+        name: "home, menu",
+      }).length,
+      2,
+    );
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+});
+
+Deno.test("third audit: IVD completeness counts distinct glyphs", () => {
+  // Repeating one glyph past the font's glyph count used to
+  // count as a complete selection and emit every IVD sequence.
+  const unicodes = glyphLines(
+    ttf2svgFont(ivdFont, { text: "a".repeat(100), removeLigatures: true }),
+  ).map((line) => line.match(/unicode="([^"]*)"/)![1]);
+  assertEquals(unicodes, ["a", "a\u{E0100}"]);
+});
+
+Deno.test("third audit: plain conversion after variation uses defaults", () => {
+  const font = parse(vf.slice().buffer as ArrayBuffer);
+  font2svgFont(font, { text: "a", variation: { wght: 700 } });
+  // hvar had mutated the base glyph's advanceWidth to the bold
+  // value; the plain conversion must report the default again.
+  assertEquals(
+    font2svgFont(font, { text: "a" }),
+    ttf2svgFont(vf, { text: "a" }),
+  );
+});
+
+Deno.test("third audit: selection emitting no glyph throws", () => {
+  // Only .notdef (unmapped code point) or only a code point XML
+  // cannot represent: previously a font with just missing-glyph.
+  assertThrows(
+    () => ttf2svgFont(roboto, { code: "1114111" }),
+    Error,
+    "No glyphs found",
+  );
+  assertThrows(
+    () => ttf2svgFont(roboto, { code: "0" }),
+    Error,
+    "No glyphs found",
+  );
+  // Single-glyph mode still returns the .notdef SVG, labelled so.
+  assert(ttf2svg(roboto, { code: "1114111" })[0]!.includes('name=".notdef"'));
+});
+
+Deno.test("third audit: empty-path placeholders are unique per line", () => {
+  const empty = (unicode?: number): Glyph => ({
+    unicode,
+    unicodes: unicode === undefined ? [] : [unicode],
+    advanceWidth: 500,
+    path: { toPathData: () => "M0 0L0 0Z" },
+  });
+  const glyphA = empty(0x61);
+  const glyphB = empty(0x62);
+  const ligatureGlyph = empty();
+  const fakeFont = {
+    unitsPerEm: 1000,
+    tables: {
+      cmap: { glyphIndexMap: { 0x61: 1, 0x62: 2 } },
+      gsub: {
+        lookups: [{
+          subtables: [{
+            coverage: { format: 1, glyphs: [1] },
+            ligatureSets: [[{ components: [2], ligGlyph: 3 }]],
+          }],
+        }],
+      },
+    },
+    glyphs: {
+      length: 4,
+      glyphs: {},
+      get: (i: number) => [empty(), glyphA, glyphB, ligatureGlyph][i],
+    },
+  };
+  const tags = toGlyphTags(
+    fakeFont as unknown as Font,
+    [glyphA, glyphB, ligatureGlyph],
+    {},
+  );
+  const ds = [...tags.matchAll(/ d="([^"]*)"/g)].map((m) => m[1]);
+  // a, b, ligature "ab", missing-glyph: all placeholders differ.
+  assertEquals(ds.length, 4);
+  assertEquals(new Set(ds).size, 4);
+  assert(!tags.includes("M0 0L0 0Z"), tags);
+});
+
+Deno.test("third audit: unmapped named glyph keeps its name in toSVG", () => {
+  const font = parse(roboto.slice().buffer as ArrayBuffer);
+  const glyph: Glyph = {
+    name: "f_f_i",
+    advanceWidth: 1000,
+    path: { toPathData: () => "M0 0L10 10Z" },
+  };
+  const svg = toSVG(font, glyph)!;
+  assert(svg.includes('name="f_f_i"'), svg.slice(0, 160));
+});
+
+Deno.test("third audit: cmap14 errors are friendly", () => {
+  assertThrows(
+    () => collectIvdEntries(new Uint8Array([1, 2])),
+    Error,
+    "truncated",
+  );
+  assertThrows(
+    () =>
+      collectIvdEntries(
+        new Uint8Array([
+          ...new TextEncoder().encode("wOFF"),
+          ...new Uint8Array(12),
+        ]),
+      ),
+    Error,
+    "WOFF",
+  );
+  assertThrows(
+    () =>
+      collectIvdEntries(new TextEncoder().encode("hello world, not a font!!")),
+    Error,
+  );
+});
+
+Deno.test("third audit: chunk APIs match string APIs", () => {
+  for (const bytes of [roboto, materialIcons, cff, ivdFont, vf]) {
+    assertEquals([...ttf2svgFontChunks(bytes)].join(""), ttf2svgFont(bytes));
+    assertEquals([...ttf2svgChunks(bytes)], ttf2svg(bytes));
+    assertEquals(
+      [...ttf2svgChunks(bytes, { viewBox: "uniform" })],
+      ttf2svg(bytes, { viewBox: "uniform" }),
+    );
+    assertEquals(
+      [...ttf2svgChunks(bytes, { viewBox: "expand" })],
+      ttf2svg(bytes, { viewBox: "expand" }),
+    );
+  }
+  const font = parse(roboto.slice().buffer as ArrayBuffer);
+  assertEquals(
+    [...font2svgFontChunks(font, { text: "abc" })].join(""),
+    font2svgFont(font, { text: "abc" }),
+  );
+  // Font-object APIs do not release glyph caches: the same font
+  // converts identically twice.
+  assertEquals(font2svgFont(font), font2svgFont(font));
+  // Errors throw at call time, not on first pull.
+  assertThrows(
+    () => ttf2svgFontChunks(roboto, { text: "a", code: "98" }),
+    Error,
+    "Only one glyph selector",
+  );
+  assertThrows(
+    () => ttf2svgFontChunks(vf, { variation: { xxxx: 1 } }),
+    Error,
+    "Unknown variation axis",
+  );
+});
+
+Deno.test("third audit: positive descender normalized in vert-adv-y", () => {
+  const font = parse(roboto.slice().buffer as ArrayBuffer);
+  const before = font2svgFont(font, { text: "a" });
+  font.tables.os2!.sTypoDescender = Math.abs(font.tables.os2!.sTypoDescender);
+  assertEquals(font2svgFont(font, { text: "a" }), before);
 });

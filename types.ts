@@ -5,6 +5,9 @@
 
 export interface GlyphPath {
   toPathData(options?: { flipY?: boolean }): string;
+  // opentype.js caches parsed outline commands here for the life
+  // of the glyph; the bytes APIs clear it after use (see mod.ts).
+  commands?: unknown[];
 }
 
 export interface BoundingBox {
@@ -15,6 +18,7 @@ export interface BoundingBox {
 }
 
 export interface Glyph {
+  index?: number;
   unicode?: number;
   // All code points mapped to this glyph (unicode is the first).
   // Emitting only `unicode` silently drops the rest: Source Han
@@ -25,6 +29,14 @@ export interface Glyph {
   advanceWidth: number;
   path: GlyphPath;
   getBoundingBox?: () => BoundingBox;
+  // opentype.js glyf parse caches, retained on the glyph after
+  // first path access. Composite glyphs and variation transforms
+  // read other glyphs' points, so they are only cleared when a
+  // component scan proves nothing references the glyph.
+  points?: unknown;
+  instructions?: unknown;
+  endPointIndices?: unknown;
+  components?: unknown;
 }
 
 export interface VariationAxis {
@@ -86,6 +98,10 @@ export interface GlyphSet {
 
 export interface Font {
   unitsPerEm: number;
+  // Total glyph count from maxp. glyphs.length only equals this
+  // for a normal parse; a lowMemory parse loads glyphs on demand
+  // and its glyphs.length counts the ones loaded so far.
+  numGlyphs?: number;
   ascender: number;
   descender: number;
   names?: FontNames;

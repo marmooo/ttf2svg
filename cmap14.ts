@@ -20,6 +20,26 @@ export interface IvdEntry {
 // non-default sequences have a distinct glyph; default ones render
 // as the base.
 export function parseCmap14(buf: Uint8Array): Map<number, Cmap14Entry> {
+  try {
+    return parseCmap14Inner(buf);
+  } catch (error) {
+    // Truncated/corrupt tables surface as DataView RangeErrors;
+    // report them as font errors instead of leaking internals.
+    if (error instanceof RangeError) {
+      throw new Error(`Failed to parse cmap format 14: ${error.message}`);
+    }
+    throw error;
+  }
+}
+
+function parseCmap14Inner(buf: Uint8Array): Map<number, Cmap14Entry> {
+  if (buf.length < 12) throw new Error("Empty or truncated font data");
+  const magic = String.fromCharCode(...buf.subarray(0, 4));
+  if (magic === "wOFF" || magic === "wOF2") {
+    throw new Error(
+      "cmap format 14 needs uncompressed sfnt bytes, not WOFF/WOFF2",
+    );
+  }
   const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   const u16 = (o: number) => view.getUint16(o, false);
   const u32 = (o: number) => view.getUint32(o, false);

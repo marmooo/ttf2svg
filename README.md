@@ -19,7 +19,12 @@ npm install @marmooo/ttf2svg -g
 ## Usage
 
 ```
-import { ttf2svg, ttf2svgFont } from "@marmooo/ttf2svg";
+import {
+  ttf2svg,
+  ttf2svgChunks,
+  ttf2svgFont,
+  ttf2svgFontChunks,
+} from "@marmooo/ttf2svg";
 
 const font = Deno.readFileSync("font.ttf");
 ttf2svg(font);
@@ -27,6 +32,20 @@ ttf2svg(font, { text: "abcdef", width: 100 });
 ttf2svg(font, { code: "0x61,98" });
 ttf2svgFont(font);
 ttf2svgFont(font, { codeFile: "codepoints.lst" });
+// Streaming variants generate output on demand instead of
+// retaining it whole; write chunks as they arrive for large
+// fonts. font2svgChunks/font2svgFontChunks do the same from a
+// parsed font object.
+for (const chunk of ttf2svgFontChunks(font)) {
+  Deno.stdout.writeSync(new TextEncoder().encode(chunk));
+}
+for (const svg of ttf2svgChunks(font, { text: "abcdef" })) {
+  console.log(svg);
+}
+// One glyph selector at a time: text, code, name, ligature or a
+// *-file variant. text is shaped (ligatures apply, so icon
+// fonts select by name typed as text); code maps code points
+// through the cmap directly.
 // IVD variation sequences (cmap format 14) are included by default;
 // pass { removeIvd: true } to omit them.
 // Single-glyph SVG viewBox: { viewBox: "metrics" } (default) is
@@ -80,9 +99,9 @@ ttf2svg font.ttf > list.html
 ttf2svg font.woff --font > font.svg
 ttf2svg font.otf --text abcdef --translate-y 850 > abcdef.svg
 ttf2svg font.otf --text-file characters.lst --font > font.svg
-ttf2svg font.woff2 --code 0x61,98 > font.html
-ttf2svg font.woff2 --name alarm,box --font > font.svg
-ttf2svg font.woff2 --ligature home,menu --font > font.svg
+ttf2svg font.woff --code 0x61,98 > font.html
+ttf2svg font.woff --name alarm,box --font > font.svg
+ttf2svg font.woff --ligature home,menu --font > font.svg
 ttf2svg variable.ttf --font --variation wght=700 > bold.svg
 ```
 
