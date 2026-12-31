@@ -1,6 +1,7 @@
 import {
   collectIvdEntries,
   filterGlyphs,
+  font2svgChunks,
   font2svgFont,
   font2svgFontChunks,
   parse,
@@ -867,4 +868,49 @@ Deno.test("third audit: positive descender normalized in vert-adv-y", () => {
   const before = font2svgFont(font, { text: "a" });
   font.tables.os2!.sTypoDescender = Math.abs(font.tables.os2!.sTypoDescender);
   assertEquals(font2svgFont(font, { text: "a" }), before);
+});
+
+Deno.test("fourth audit: comment hyphen runs cannot break out", () => {
+  const font = parse(roboto.slice().buffer as ArrayBuffer);
+  for (const platform of Object.values(font.names ?? {})) {
+    if (platform?.copyright) {
+      for (const lang of Object.keys(platform.copyright)) {
+        platform.copyright[lang] = "x---><script>alert(1)</script><!--";
+      }
+    }
+  }
+  const svg = font2svgFont(font, { text: "a" });
+  const comment = svg.match(/<!--([\s\S]*?)-->/)![1]!;
+  assert(!comment.includes("--"), comment);
+});
+
+Deno.test("fourth audit: parseVariation rejects proto and extra =", () => {
+  assertThrows(() => parseVariation("__proto__=1"), Error, "Invalid variation");
+  assertThrows(
+    () => parseVariation("wght=700=800"),
+    Error,
+    "Invalid variation",
+  );
+});
+
+Deno.test("fourth audit: interleaved variation generators stay put", () => {
+  const font = parse(vf.slice().buffer as ArrayBuffer);
+  const bold = font2svgChunks(font, { text: "aA", variation: { wght: 700 } });
+  const light = font2svgChunks(font, { text: "aA", variation: { wght: 100 } });
+  const boldOut = [bold.next().value];
+  const lightOut = [light.next().value];
+  boldOut.push(bold.next().value);
+  lightOut.push(light.next().value);
+  assertEquals(boldOut, [
+    ...font2svgChunks(parse(vf.slice().buffer as ArrayBuffer), {
+      text: "aA",
+      variation: { wght: 700 },
+    }),
+  ]);
+  assertEquals(lightOut, [
+    ...font2svgChunks(parse(vf.slice().buffer as ArrayBuffer), {
+      text: "aA",
+      variation: { wght: 100 },
+    }),
+  ]);
 });

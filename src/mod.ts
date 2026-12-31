@@ -79,9 +79,13 @@ function validateOptions(options: Options): void {
 export function parseVariation(value: string): VariationCoords {
   const coords: VariationCoords = {};
   for (const part of value.split(",")) {
-    const [tag, raw] = part.split("=").map((text) => text.trim());
+    const fields = part.split("=").map((text) => text.trim());
+    const [tag, raw] = fields;
     const num = Number(raw);
-    if (!tag || raw === undefined || raw === "" || !Number.isFinite(num)) {
+    if (
+      fields.length !== 2 || !tag || tag === "__proto__" ||
+      raw === undefined || raw === "" || !Number.isFinite(num)
+    ) {
       throw new Error(
         `Invalid variation "${part}": expected tag=value pairs like wght=700,opsz=14`,
       );
@@ -183,11 +187,13 @@ function releasePlan(
 function evictGlyph(glyph: Glyph, plan: ReleasePlan): void {
   if (glyph.path) glyph.path.commands = [];
   glyph.instructions = undefined;
-  glyph.endPointIndices = undefined;
   if (
     plan.componentGlyphs && glyph.index !== undefined &&
     !plan.componentGlyphs.has(glyph.index)
   ) {
+    // endPointIndices describes the points' contours; composite
+    // building needs both, so drop them together or not at all.
+    glyph.endPointIndices = undefined;
     glyph.points = undefined;
     glyph.components = undefined;
   }
@@ -306,7 +312,7 @@ function svgHeader(
   const { width = null, height = null } = options;
   let unicodeAttr = "";
   let nameAttr = "";
-  if (typeof glyph.unicode === "number") {
+  if (typeof glyph.unicode === "number" && isXmlCodePoint(glyph.unicode)) {
     unicodeAttr = `data-unicode="${unicodeAttrValue(glyph.unicode)}"`;
     // CFF/CID fonts give glyph.name as a number (the CID), not a name.
     nameAttr = typeof glyph.name === "string" && glyph.name
@@ -431,7 +437,7 @@ function fontToCopyright(font: Font): string {
     const fields = ["copyright", "trademark", "license", "licenseURL"];
     const infos = fields.flatMap((field) => nameValues(font, field));
     // "--" would break out of the XML comment this is embedded in.
-    copyright = stripInvalidXml(infos.join("\n")).replaceAll("--", "- -");
+    copyright = stripInvalidXml(infos.join("\n")).replace(/-{2,}/g, "- -");
     copyrightCache.set(font, copyright);
   }
   return copyright;
@@ -590,6 +596,10 @@ function prepareGlyphTags(
       }
     }
   }
+  if (!options.removeNotdef) {
+    const notdef = font.glyphs.get(0);
+    if (notdef) bump(notdef);
+  }
   const reuse = new Set<Glyph>();
   for (const [glyph, count] of occurrences) {
     if (count > 1) reuse.add(glyph);
@@ -641,6 +651,9 @@ function* glyphTagChunks(
   const glyphData = (base: Glyph): GlyphData => {
     const hit = cache.get(base);
     if (hit) return hit;
+    // Reapply per glyph: interleaved generators (or plain calls)
+    // on one font object share its variation state.
+    applyVariation(font, options);
     const glyph = variedGlyph(font, base);
     const data = {
       d: trimPath(glyph.path.toPathData({ flipY: false })),
@@ -900,6 +913,7 @@ function* svgChunks(
     // pre-pass loads every outline; with release, path data is
     // cached here so commands can still be dropped per glyph.
     for (const glyph of glyphs) {
+      applyVariation(font, options);
       const varied = variedGlyph(font, glyph);
       const box = glyphViewBox(font, varied, options, true);
       if (release && !rawDCache.has(glyph)) {
@@ -917,6 +931,7 @@ function* svgChunks(
     }
   }
   for (const glyph of glyphs) {
+    applyVariation(font, options);
     if (svgCache.has(glyph)) {
       yield svgCache.get(glyph);
       continue;
