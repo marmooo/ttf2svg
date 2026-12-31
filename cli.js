@@ -42,6 +42,10 @@ program
   .option(
     "--remove-ligatures",
     "remove ligatures associated with the glyphs",
+  )
+  .option(
+    "--remove-ivd",
+    "remove IVD (variation sequence) glyphs associated with the glyphs",
   );
 program.parse();
 

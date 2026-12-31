@@ -1,6 +1,9 @@
 import opentype from "opentype.js";
 import svgpath from "svgpath";
 import { parseLigatures } from "./ligature.js";
+import { collectIvdEntries } from "./cmap14.js";
+
+export { collectIvdEntries, parseCmap14 } from "./cmap14.js";
 
 export const { parse } = opentype;
 
@@ -194,6 +197,9 @@ export function toGlyphTags(font, glyphs, options) {
       }/>\n`;
     }
   }
+  if (!options.removeIvd && options.buffer) {
+    svg += ivdGlyphTags(font, glyphs, options.buffer, advAttr, dAttr);
+  }
   if (options.removeNotdef) {
     return svg;
   } else {
@@ -202,6 +208,38 @@ export function toGlyphTags(font, glyphs, options) {
     const notDef = `<missing-glyph${advAttr(notdefGlyph)}${dAttr(d)}/>`;
     return svg + notDef;
   }
+}
+
+// IVD (cmap format 14) sequences as multi-codepoint unicode values,
+// mirroring ligatures: on by default, removeIvd disables. Only
+// sequences whose base glyph is in the selected set are emitted, so
+// a filtered conversion does not drag in the whole IVD table.
+// Default sequences have no distinct glyph and are not emitted.
+// Needs the raw font bytes (options.buffer, set by ttf2svgFont):
+// opentype.js does not parse format 14. WOFF/WOFF2 tables are
+// compressed, so IVD is skipped for them.
+function ivdGlyphTags(font, glyphs, buffer, advAttr, dAttr) {
+  const magic = String.fromCharCode(...buffer.subarray(0, 4));
+  if (magic === "wOFF" || magic === "wOF2") return "";
+  const bases = new Set(
+    glyphs.map((glyph) => glyph.unicode).filter((cp) => cp),
+  );
+  // A complete glyph set keeps every sequence, even ones whose base
+  // codepoint has no glyph of its own in the cmap.
+  const complete = glyphs.length >= (font.glyphs.length ?? Infinity);
+  let svg = "";
+  let i = 0;
+  for (const { base, vs, glyphID } of collectIvdEntries(buffer)) {
+    if (!complete && !bases.has(base)) continue;
+    const glyph = font.glyphs.get(glyphID);
+    if (!glyph) continue;
+    let d = glyph.path.toPathData();
+    if (d == "M0 0L0 0Z") d = `M0 ${i}Z`;
+    i++;
+    const unicode = escapeAttr(String.fromCodePoint(base, vs));
+    svg += `<glyph unicode="${unicode}"${advAttr(glyph)}${dAttr(d)}/>\n`;
+  }
+  return svg;
 }
 
 function filterByNameSet(font, nameSet) {
@@ -278,7 +316,9 @@ export function ttf2svg(uint8array, options = {}) {
 
 export function ttf2svgFont(uint8array, options = {}) {
   const font = parse(uint8array.buffer);
-  return font2svgFont(font, options);
+  // buffer carries the raw bytes for cmap format 14 (IVD) parsing;
+  // direct font2svgFont callers can pass it the same way.
+  return font2svgFont(font, { ...options, buffer: uint8array });
 }
 
 export function font2svgFont(font, options = {}) {

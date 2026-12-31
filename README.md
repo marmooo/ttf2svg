@@ -27,6 +27,8 @@ ttf2svg(font, { text: "abcdef", width: 100 });
 ttf2svg(font, { code: "0x61,98" });
 ttf2svgFont(font);
 ttf2svgFont(font, { codeFile: "codepoints.lst" });
+// IVD variation sequences (cmap format 14) are included by default;
+// pass { removeIvd: true } to omit them.
 ```
 
 ## CLI
@@ -57,6 +59,7 @@ Options:
   --translate-y <number>   Glyph translateY when outputting as SVG
   --remove-notdef          remove .notdef
   --remove-ligatures       remove ligatures associated with the glyphs
+  --remove-ivd             remove IVD (variation sequence) glyphs associated with the glyphs
   -h, --help               display help for command
 ```
 

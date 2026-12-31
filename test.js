@@ -1,4 +1,5 @@
 import {
+  collectIvdEntries,
   filterGlyphs,
   parse,
   toGlyphTags,
@@ -352,7 +353,8 @@ Deno.test("CFF: glyph-name absent, unicode first, advance omission", () => {
   const svgFont = ttf2svgFont(cff, { removeLigatures: true });
   assert(!svgFont.includes("glyph-name"), svgFont);
   const lines = glyphLines(svgFont);
-  assertEquals(lines.length, 4);
+  // 4 base glyphs + 2 IVD sequences for 漢 (U+FE00, U+E0101).
+  assertEquals(lines.length, 6);
   assert(lines.every((line) => line.startsWith('<glyph unicode="')), lines);
   const byUnicode = new Map(
     lines.map((line) => [line.match(/unicode="([^"]*)"/)[1], line]),
@@ -380,4 +382,47 @@ Deno.test("CFF: names, copyright, single-glyph SVG", () => {
   assert(!/ name="\d+"/.test(svg), svg);
   assert(svg.includes('<path d="M'), svg);
   assert(svg.includes("© 2014-2025 Adobe"), svg);
+});
+
+// test/ivd-test.ttf: Roboto-Regular subset to space/A/a/b/c (OFL,
+// test/ivd-test.LICENSE) with a synthetic cmap format 14 added via
+// fontTools: a+U+E0100 -> b, U+1F600+U+E0100 -> a (base has no cmap
+// glyph of its own), A+U+FE00 -> a, c+U+FE00 default (no glyph).
+const ivdFont = Deno.readFileSync("./test/ivd-test.ttf");
+
+Deno.test("IVD: sequence glyphs emitted, count matches cmap14", () => {
+  const entries = collectIvdEntries(ivdFont);
+  assertEquals(entries.length, 3); // default sequence excluded
+  const lines = glyphLines(ttf2svgFont(ivdFont, { removeLigatures: true }));
+  const sequences = lines.filter((line) =>
+    [...line.match(/unicode="([^"]*)"/)[1]].length === 2
+  );
+  assertEquals(sequences.length, entries.length);
+  const unicodes = lines.map((line) => line.match(/unicode="([^"]*)"/)[1]);
+  assertEquals(new Set(unicodes).size, unicodes.length); // no duplicates
+  assert(unicodes.includes("a\u{E0100}"), unicodes);
+  assert(unicodes.includes("\u{1F600}\u{E0100}"), unicodes);
+  assert(unicodes.includes("A\u{FE00}"), unicodes);
+  assert(!unicodes.includes("c\u{FE00}"), unicodes); // default: no glyph
+  // Sequence glyph carries the target glyph's outline (a+VS -> b).
+  const byUnicode = new Map(
+    lines.map((line) => [line.match(/unicode="([^"]*)"/)[1], line]),
+  );
+  const d = (line) => line.match(/ d="([^"]*)"/)?.[1];
+  assertEquals(d(byUnicode.get("a\u{E0100}")), d(byUnicode.get("b")));
+  assertEquals(d(byUnicode.get("A\u{FE00}")), d(byUnicode.get("a")));
+});
+
+Deno.test("IVD: removeIvd and filtered bases", () => {
+  const none = glyphLines(
+    ttf2svgFont(ivdFont, { removeLigatures: true, removeIvd: true }),
+  );
+  assertEquals(none.length, 5); // space A a b c only
+  // Filtered: only sequences whose base is selected.
+  const onlyA = glyphLines(
+    ttf2svgFont(ivdFont, { text: "a", removeLigatures: true }),
+  ).map((line) => line.match(/unicode="([^"]*)"/)[1]);
+  assertEquals(onlyA, ["a", "a\u{E0100}"]);
+  // Fonts without format 14 are unaffected.
+  assertEquals(collectIvdEntries(roboto).length, 0);
 });

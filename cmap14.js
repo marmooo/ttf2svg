@@ -1,0 +1,98 @@
+// cmap format 14 parsing + IVD entry collection.
+// Adapted from web-glyph src/lib/cmap14.ts, itself adapted from
+// kanji-dict scripts/lib/cmap14.js and scripts/lib/ivd-entries.js.
+
+// Minimal parser for the cmap format 14 subtable (Unicode Variation
+// Sequences, platform 0 / encoding 5): opentype.js does not parse
+// format 14, so read the raw bytes. Returns Map<vs, {defaultRanges,
+// nonDefault}> where nonDefault is Map<baseCp, glyphID>. Only
+// non-default sequences have a distinct glyph; default ones render
+// as the base.
+export function parseCmap14(buf) {
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const u16 = (o) => view.getUint16(o, false);
+  const u32 = (o) => view.getUint32(o, false);
+  const u24 = (o) =>
+    (view.getUint8(o) << 16) | (view.getUint8(o + 1) << 8) |
+    view.getUint8(o + 2);
+  // TTC: use the first font's table directory.
+  let dirOffset = 0;
+  if (
+    String.fromCharCode(...new Uint8Array(buf.buffer, buf.byteOffset, 4)) ===
+      "ttcf"
+  ) {
+    dirOffset = u32(12);
+  }
+  const numTables = u16(dirOffset + 4);
+  let cmapOffset = -1;
+  for (let i = 0; i < numTables; i++) {
+    const recordOffset = dirOffset + 12 + i * 16;
+    const tag = String.fromCharCode(
+      view.getUint8(recordOffset),
+      view.getUint8(recordOffset + 1),
+      view.getUint8(recordOffset + 2),
+      view.getUint8(recordOffset + 3),
+    );
+    if (tag === "cmap") {
+      cmapOffset = u32(recordOffset + 8);
+      break;
+    }
+  }
+  if (cmapOffset === -1) throw new Error("cmap table not found");
+  const cmapNumTables = u16(cmapOffset + 2);
+  let subtableOffset = -1;
+  for (let i = 0; i < cmapNumTables; i++) {
+    const recordOffset = cmapOffset + 4 + i * 8;
+    if (u16(recordOffset) === 0 && u16(recordOffset + 2) === 5) {
+      subtableOffset = cmapOffset + u32(recordOffset + 4);
+      break;
+    }
+  }
+  const result = new Map();
+  if (subtableOffset === -1) return result; // no IVS data
+  const format = u16(subtableOffset);
+  if (format !== 14) {
+    throw new Error(`unexpected cmap subtable format: ${format}`);
+  }
+  const numVarSelectorRecords = u32(subtableOffset + 6);
+  for (let i = 0; i < numVarSelectorRecords; i++) {
+    const recordOffset = subtableOffset + 10 + i * 11;
+    const varSelector = u24(recordOffset);
+    const defaultUVSOffset = u32(recordOffset + 3);
+    const nonDefaultUVSOffset = u32(recordOffset + 7);
+    const defaultRanges = [];
+    if (defaultUVSOffset !== 0) {
+      const base = subtableOffset + defaultUVSOffset;
+      const numRanges = u32(base);
+      for (let j = 0; j < numRanges; j++) {
+        const o = base + 4 + j * 4;
+        const start = u24(o);
+        defaultRanges.push([start, start + view.getUint8(o + 3)]);
+      }
+    }
+    const nonDefault = new Map();
+    if (nonDefaultUVSOffset !== 0) {
+      const base = subtableOffset + nonDefaultUVSOffset;
+      const numMappings = u32(base);
+      for (let j = 0; j < numMappings; j++) {
+        const o = base + 4 + j * 5;
+        nonDefault.set(u24(o), u16(o + 3));
+      }
+    }
+    result.set(varSelector, { defaultRanges, nonDefault });
+  }
+  return result;
+}
+
+// Non-default variation sequences of one font, sorted by (base, vs)
+// (kanji-dict scripts/lib/ivd-entries.js collectIvdEntries, per font).
+export function collectIvdEntries(bytes) {
+  const entries = [];
+  for (const [vs, { nonDefault }] of parseCmap14(bytes)) {
+    for (const [base, glyphID] of nonDefault) {
+      entries.push({ base, vs, glyphID });
+    }
+  }
+  entries.sort((a, b) => a.base - b.base || a.vs - b.vs);
+  return entries;
+}
