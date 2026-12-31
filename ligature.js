@@ -29,15 +29,15 @@ function* parseCoverageFormat2(subtable, reverseGlyphIndexMap) {
   });
   for (let i = 0; i < subtable.ligatureSets.length; i++) {
     for (const ligature of subtable.ligatureSets[i]) {
-      const components = ligature.components.map((component) => {
-        const codePoint = reverseGlyphIndexMap[component];
-        return String.fromCodePoint(codePoint);
-      });
       const coverage = reverseGlyphIndexMap[coverage2[i]];
       if (coverage === undefined) continue;
       if (ligature.components.some((c) => !(c in reverseGlyphIndexMap))) {
         continue;
       }
+      const components = ligature.components.map((component) => {
+        const codePoint = reverseGlyphIndexMap[component];
+        return String.fromCodePoint(codePoint);
+      });
       const name = String.fromCodePoint(coverage) + components.join("");
       const sub = [coverage2[i], ...ligature.components];
       yield { name, sub, by: ligature.ligGlyph };
