@@ -11,9 +11,9 @@ import {
   ttf2svgChunks,
   ttf2svgFont,
   ttf2svgFontChunks,
-} from "./mod.ts";
-import type { Font, Glyph, Options } from "./mod.ts";
-import { parseLigatures } from "./ligature.ts";
+} from "./src/mod.ts";
+import type { Font, Glyph, Options } from "./src/mod.ts";
+import { parseLigatures } from "./src/ligature.ts";
 import { assert, assertEquals, assertThrows } from "@std/assert";
 
 const roboto = Deno.readFileSync("./fixtures/Roboto-Regular.ttf");

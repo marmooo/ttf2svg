@@ -5,11 +5,11 @@ await emptyDir("./npm");
 
 await build({
   entryPoints: [
-    "./mod.ts",
+    "./src/mod.ts",
     {
       kind: "bin",
       name: "ttf2svg",
-      path: "./cli.ts",
+      path: "./src/cli.ts",
     },
   ],
   outDir: "./npm",
