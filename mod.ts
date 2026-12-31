@@ -99,8 +99,23 @@ function trimPath(d: string): string {
     .replace(/\.(?=[^\d]|$)/g, "");
 }
 
+// XML 1.0 cannot represent most C0 controls or U+FFFE/U+FFFF at
+// all, even as character references; emitting them raw (Roboto
+// maps U+0000/U+0002) makes the whole SVG font not well-formed.
+function isXmlCodePoint(cp: number): boolean {
+  return cp === 0x9 || cp === 0xa || cp === 0xd ||
+    (cp >= 0x20 && cp <= 0xd7ff) || (cp >= 0xe000 && cp <= 0xfffd) ||
+    (cp >= 0x10000 && cp <= 0x10ffff);
+}
+
+function stripInvalidXml(value: string): string {
+  return [...value].filter((ch) => isXmlCodePoint(ch.codePointAt(0)!))
+    .join("");
+}
+
 function escapeAttr(value: string): string {
-  return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;")
+  return stripInvalidXml(value).replaceAll("&", "&amp;")
+    .replaceAll('"', "&quot;")
     .replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
@@ -108,7 +123,22 @@ function escapeAttr(value: string): string {
 // &, <, > must not appear raw or the SVG font is not well-formed XML.
 function unicodeAttrValue(codePoint: number): string {
   if (codePoint === 34) return "&#34;";
+  // Tab/LF/CR in an attribute normalize to space on XML parse;
+  // character references round-trip.
+  if (codePoint === 0x9 || codePoint === 0xa || codePoint === 0xd) {
+    return `&#${codePoint};`;
+  }
   return escapeAttr(String.fromCodePoint(codePoint));
+}
+
+// Multi-codepoint unicode (ligature name / IVD sequence), or null
+// when it contains a code point XML cannot represent.
+function unicodeSeqAttrValue(value: string): string | null {
+  if (![...value].every((ch) => isXmlCodePoint(ch.codePointAt(0)!))) {
+    return null;
+  }
+  return escapeAttr(value).replaceAll("\t", "&#9;")
+    .replaceAll("\n", "&#10;").replaceAll("\r", "&#13;");
 }
 
 function svgHeader(font: Font, glyph: Glyph, options: Options = {}): string {
@@ -142,10 +172,14 @@ function svgHeader(font: Font, glyph: Glyph, options: Options = {}): string {
     unicodeAttr = "";
     nameAttr = `name=".notdef"`;
   }
-  const widthAttr = width ? `width="${width}"` : "";
-  const heightAttr = height ? `height="${height}"` : "";
+  const widthAttr = width !== null && width !== undefined
+    ? `width="${escapeAttr(String(width))}"`
+    : "";
+  const heightAttr = height !== null && height !== undefined
+    ? `height="${escapeAttr(String(height))}"`
+    : "";
   const vw = glyph.advanceWidth;
-  const vh = asc - desc;
+  const vh = options.glyphHeight ?? asc - desc;
   const copyright = fontToCopyright(font);
   const attrs = [nameAttr, unicodeAttr, widthAttr, heightAttr]
     .filter((attr) => attr).join(" ");
@@ -211,7 +245,7 @@ function fontToCopyright(font: Font): string {
   const fields = ["copyright", "trademark", "license", "licenseURL"];
   const infos = fields.flatMap((field) => nameValues(font, field));
   // "--" would break out of the XML comment this is embedded in.
-  return infos.join("\n").replaceAll("--", "- -");
+  return stripInvalidXml(infos.join("\n")).replaceAll("--", "- -");
 }
 
 function glyphHeader(font: Font, options: Options): string {
@@ -232,7 +266,15 @@ function glyphHeader(font: Font, options: Options): string {
     lineGap = font.tables.hhea?.lineGap ?? 0;
   }
   const height = asc - desc + lineGap;
-  let header = `<svg xmlns="http://www.w3.org/2000/svg">\n`;
+  const sizeAttrs = [
+    options.width !== undefined
+      ? ` width="${escapeAttr(String(options.width))}"`
+      : "",
+    options.height !== undefined
+      ? ` height="${escapeAttr(String(options.height))}"`
+      : "",
+  ].join("");
+  let header = `<svg xmlns="http://www.w3.org/2000/svg"${sizeAttrs}>\n`;
   const copyright = fontToCopyright(font);
   if (copyright != "") {
     header += `<!--\n${copyright}\n-->\n`;
@@ -275,7 +317,8 @@ export function toGlyphTags(
       ? ""
       : ` horiz-adv-x="${glyph.advanceWidth}"`;
   const dAttr = (d: string) => d ? ` d="${trimPath(d)}"` : "";
-  let svg = "";
+  const parts: string[] = [];
+  const seen = new Set<string>();
   for (let i = 0; i < glyphs.length; i++) {
     const glyph = variedGlyph(font, glyphs[i], options);
     // Every mapped code point gets its own <glyph>: glyph.unicode
@@ -290,32 +333,41 @@ export function toGlyphTags(
     // svgttf requires unique path data, so provide empty coordinate data.
     if (d == "M0 0L0 0Z") d = `M0 ${i}Z`;
     for (const codePoint of codePoints) {
+      if (!isXmlCodePoint(codePoint)) continue;
       const unicode = unicodeAttrValue(codePoint);
-      svg += `<glyph unicode="${unicode}"${advAttr(glyph)}${dAttr(d)}/>\n`;
+      if (seen.has(unicode)) continue;
+      seen.add(unicode);
+      parts.push(
+        `<glyph unicode="${unicode}"${advAttr(glyph)}${dAttr(d)}/>\n`,
+      );
     }
   }
   if (!options.removeLigatures) {
+    // ligature.by is a glyph ID, not an index into the selected
+    // array; emit only ligatures whose glyph was selected.
+    const selected = new Set(glyphs);
     for (const ligature of parseLigatures(font)) {
-      const base = glyphs[ligature.by];
-      if (!base) continue;
+      const base = font.glyphs.get(ligature.by);
+      if (!base || !selected.has(base)) continue;
+      const unicode = unicodeSeqAttrValue(ligature.name);
+      if (unicode === null || seen.has(unicode)) continue;
+      seen.add(unicode);
       const glyph = variedGlyph(font, base, options);
       const d = glyph.path.toPathData({ flipY: false });
-      svg += `<glyph unicode="${escapeAttr(ligature.name)}"${advAttr(glyph)}${
-        dAttr(d)
-      }/>\n`;
+      parts.push(
+        `<glyph unicode="${unicode}"${advAttr(glyph)}${dAttr(d)}/>\n`,
+      );
     }
   }
   if (!options.removeIvd && options.buffer) {
-    svg += ivdGlyphTags(font, glyphs, options, advAttr, dAttr);
+    parts.push(ivdGlyphTags(font, glyphs, options, advAttr, dAttr, seen));
   }
-  if (options.removeNotdef) {
-    return svg;
-  } else {
+  if (!options.removeNotdef) {
     const notdefGlyph = variedGlyph(font, font.glyphs.get(0), options);
     const d = notdefGlyph.path.toPathData({ flipY: false });
-    const notDef = `<missing-glyph${advAttr(notdefGlyph)}${dAttr(d)}/>`;
-    return svg + notDef;
+    parts.push(`<missing-glyph${advAttr(notdefGlyph)}${dAttr(d)}/>`);
   }
+  return parts.join("");
 }
 
 // IVD (cmap format 14) sequences as multi-codepoint unicode values,
@@ -332,6 +384,7 @@ function ivdGlyphTags(
   options: Options,
   advAttr: (glyph: Glyph) => string,
   dAttr: (d: string) => string,
+  seen: Set<string>,
 ): string {
   const buffer = options.buffer!;
   const magic = String.fromCharCode(...buffer.subarray(0, 4));
@@ -344,7 +397,7 @@ function ivdGlyphTags(
   // A complete glyph set keeps every sequence, even ones whose base
   // codepoint has no glyph of its own in the cmap.
   const complete = glyphs.length >= (font.glyphs.length ?? Infinity);
-  let svg = "";
+  const parts: string[] = [];
   let i = 0;
   for (const { base, vs, glyphID } of collectIvdEntries(buffer)) {
     if (!complete && !bases.has(base)) continue;
@@ -354,10 +407,14 @@ function ivdGlyphTags(
     let d = glyph.path.toPathData({ flipY: false });
     if (d == "M0 0L0 0Z") d = `M0 ${i}Z`;
     i++;
-    const unicode = escapeAttr(String.fromCodePoint(base, vs));
-    svg += `<glyph unicode="${unicode}"${advAttr(glyph)}${dAttr(d)}/>\n`;
+    const unicode = unicodeSeqAttrValue(String.fromCodePoint(base, vs));
+    if (unicode === null || seen.has(unicode)) continue;
+    seen.add(unicode);
+    parts.push(
+      `<glyph unicode="${unicode}"${advAttr(glyph)}${dAttr(d)}/>\n`,
+    );
   }
-  return svg;
+  return parts.join("");
 }
 
 function filterByNameSet(font: Font, nameSet: Set<string>): Glyph[] {
@@ -382,39 +439,62 @@ function filterByLigatureSet(font: Font, ligatureSet: Set<string>): Glyph[] {
   return result;
 }
 
+// Selector files: tolerate CRLF and a BOM, skip blank lines
+// (a blank code line used to become U+0000 via Number("")).
+function readLines(path: string): string[] {
+  return Deno.readTextFileSync(path).replace(/^\uFEFF/, "")
+    .split(/\r?\n/).filter((line) => line !== "");
+}
+
+function parseCodePoint(raw: string): number {
+  const code = Number(raw.trim());
+  if (!Number.isInteger(code) || code < 0 || code > 0x10ffff) {
+    throw new Error(`Invalid code point: "${raw}"`);
+  }
+  return code;
+}
+
 export function filterGlyphs(font: Font, options: Options = {}): Glyph[] {
-  if (options.textFile) {
-    const text = Deno.readTextFileSync(options.textFile);
-    const glyphString = text.trimEnd().replace(/\n/g, "");
+  if (options.textFile !== undefined) {
+    const text = Deno.readTextFileSync(options.textFile)
+      .replace(/^\uFEFF/, "");
+    return font.stringToGlyphs(text.replace(/\r?\n/g, ""));
+  } else if (options.codeFile !== undefined) {
+    const glyphString = readLines(options.codeFile)
+      .map((line) => String.fromCodePoint(parseCodePoint(line))).join("");
     return font.stringToGlyphs(glyphString);
-  } else if (options.codeFile) {
-    const text = Deno.readTextFileSync(options.codeFile);
-    const glyphString = text.trimEnd().split("\n")
-      .map((line) => String.fromCodePoint(Number(line))).join("");
-    return font.stringToGlyphs(glyphString);
-  } else if (options.nameFile) {
-    const text = Deno.readTextFileSync(options.nameFile);
-    const nameSet = new Set(text.trimEnd().split("\n"));
-    return filterByNameSet(font, nameSet);
-  } else if (options.ligatureFile) {
-    const text = Deno.readTextFileSync(options.ligatureFile);
-    const ligatureSet = new Set(text.trimEnd().split("\n"));
-    return filterByLigatureSet(font, ligatureSet);
-  } else if (options.text) {
+  } else if (options.nameFile !== undefined) {
+    return filterByNameSet(font, new Set(readLines(options.nameFile)));
+  } else if (options.ligatureFile !== undefined) {
+    return filterByLigatureSet(
+      font,
+      new Set(readLines(options.ligatureFile)),
+    );
+  } else if (options.text !== undefined) {
     return font.stringToGlyphs(options.text);
-  } else if (options.code) {
+  } else if (options.code !== undefined) {
     const glyphString = options.code.split(",")
-      .map((code) => String.fromCodePoint(Number(code))).join("");
+      .filter((code) => code.trim() !== "")
+      .map((code) => String.fromCodePoint(parseCodePoint(code))).join("");
     return font.stringToGlyphs(glyphString);
-  } else if (options.name) {
-    const nameSet = new Set(options.name.split(","));
-    return filterByNameSet(font, nameSet);
-  } else if (options.ligature) {
-    const ligatureSet = new Set(options.ligature.split(","));
-    return filterByLigatureSet(font, ligatureSet);
+  } else if (options.name !== undefined) {
+    return filterByNameSet(
+      font,
+      new Set(options.name.split(",").filter((name) => name !== "")),
+    );
+  } else if (options.ligature !== undefined) {
+    return filterByLigatureSet(
+      font,
+      new Set(options.ligature.split(",").filter((name) => name !== "")),
+    );
   } else {
     return Object.values(font.glyphs.glyphs);
   }
+}
+
+function optionsSummary(options: Options): string {
+  const { buffer: _buffer, ...rest } = options;
+  return JSON.stringify(rest);
 }
 
 export function font2svg(
@@ -425,7 +505,7 @@ export function font2svg(
   const glyphs = filterGlyphs(font, options);
   if (glyphs.length < 1) {
     throw new Error(
-      `No glyphs found for the given options: ${JSON.stringify(options)}`,
+      `No glyphs found for the given options: ${optionsSummary(options)}`,
     );
   }
   return glyphs.map((glyph) => {
@@ -448,11 +528,31 @@ function toArrayBuffer(uint8array: Uint8Array): ArrayBuffer {
   ) as ArrayBuffer;
 }
 
+function parseFont(uint8array: Uint8Array): Font {
+  if (uint8array.length === 0) throw new Error("Empty font data");
+  const magic = String.fromCharCode(...uint8array.subarray(0, 4));
+  if (magic === "ttcf") {
+    throw new Error("TTC (font collection) is not supported");
+  }
+  if (magic === "wOF2") {
+    throw new Error(
+      "WOFF2 is not supported; decompress it to TTF/OTF/WOFF first",
+    );
+  }
+  try {
+    return parse(toArrayBuffer(uint8array));
+  } catch (error) {
+    throw new Error(
+      `Failed to parse font: ${error instanceof Error ? error.message : error}`,
+    );
+  }
+}
+
 export function ttf2svg(
   uint8array: Uint8Array,
   options: Options = {},
 ): (string | undefined)[] {
-  const font = parse(toArrayBuffer(uint8array));
+  const font = parseFont(uint8array);
   return font2svg(font, options);
 }
 
@@ -460,7 +560,7 @@ export function ttf2svgFont(
   uint8array: Uint8Array,
   options: Options = {},
 ): string {
-  const font = parse(toArrayBuffer(uint8array));
+  const font = parseFont(uint8array);
   // buffer carries the raw bytes for cmap format 14 (IVD) parsing;
   // direct font2svgFont callers can pass it the same way.
   return font2svgFont(font, { ...options, buffer: uint8array });
@@ -469,5 +569,10 @@ export function ttf2svgFont(
 export function font2svgFont(font: Font, options: Options = {}): string {
   applyVariation(font, options);
   const glyphs = filterGlyphs(font, options);
+  if (glyphs.length < 1) {
+    throw new Error(
+      `No glyphs found for the given options: ${optionsSummary(options)}`,
+    );
+  }
   return toSVGFont(font, glyphs, options);
 }
