@@ -6,19 +6,19 @@ Convert TTF to SVG.
 
 ### Deno
 
-```
+```sh
 deno install -fr -RE -g npm:@marmooo/ttf2svg --name ttf2svg
 ```
 
 ### Node
 
-```
+```sh
 npm install @marmooo/ttf2svg -g
 ```
 
 ## Usage
 
-```
+```ts
 import {
   ttf2svg,
   ttf2svgChunks,
@@ -70,7 +70,7 @@ for (const svg of ttf2svgChunks(font, { text: "abcdef" })) {
 
 ## CLI
 
-```
+```text
 Usage: ttf2svg [options] <fontPath>
 
 Convert TTF to SVG.
@@ -106,7 +106,7 @@ Options:
 
 ## Examples
 
-```
+```sh
 ttf2svg font.ttf > list.html
 ttf2svg font.woff --font > font.svg
 ttf2svg font.otf --text abcdef --translate-y 850 > abcdef.svg
