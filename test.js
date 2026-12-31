@@ -334,3 +334,50 @@ Deno.test("errors: no glyphs and invalid font bytes throw", () => {
   );
   assertThrows(() => ttf2svg(new Uint8Array([1, 2, 3])));
 });
+
+// CFF (OTTO/CID) fixture: subset of Source Han Sans Regular 2.005
+// (Adobe, SIL OFL 1.1; see test/cff-test.LICENSE) to U+0020, U+0041,
+// U+3042, U+6F22 with fontTools, renamed to "CFF Test" because
+// 'Source' is a Reserved Font Name. Regenerate:
+//   python3 -m fontTools.subset SourceHanSans-Regular.otf \
+//     --unicodes=U+0020,U+0041,U+3042,U+6F22 --layout-features='' \
+//     --name-IDs='*' --glyph-names --notdef-outline --recalc-bounds
+// then rename nameIDs 1/3/4/6/16/17 and the CFF FontName/FullName/
+// FamilyName. CFF glyph names are CIDs (numbers), which once broke
+// svg2index via glyph-name="gid..."-style output and crashed the
+// single-glyph SVG path.
+const cff = Deno.readFileSync("./test/cff-test.otf");
+
+Deno.test("CFF: glyph-name absent, unicode first, advance omission", () => {
+  const svgFont = ttf2svgFont(cff, { removeLigatures: true });
+  assert(!svgFont.includes("glyph-name"), svgFont);
+  const lines = glyphLines(svgFont);
+  assertEquals(lines.length, 4);
+  assert(lines.every((line) => line.startsWith('<glyph unicode="')), lines);
+  const byUnicode = new Map(
+    lines.map((line) => [line.match(/unicode="([^"]*)"/)[1], line]),
+  );
+  // advanceWidth === unitsPerEm (1000): horiz-adv-x omitted.
+  assert(!byUnicode.get("あ").includes("horiz-adv-x"), byUnicode.get("あ"));
+  assert(!byUnicode.get("漢").includes("horiz-adv-x"), byUnicode.get("漢"));
+  // Proportional advances are kept.
+  assert(byUnicode.get("A").includes('horiz-adv-x="608"'), byUnicode.get("A"));
+  assert(byUnicode.get(" ").includes('horiz-adv-x="224"'), byUnicode.get(" "));
+  // Cubic CFF outlines produce real path data; space has none.
+  assert(/ d="M[^"]*C/.test(byUnicode.get("あ")), byUnicode.get("あ"));
+  assert(!byUnicode.get(" ").includes(' d="'), byUnicode.get(" "));
+});
+
+Deno.test("CFF: names, copyright, single-glyph SVG", () => {
+  const svgFont = ttf2svgFont(cff, { removeLigatures: true });
+  assert(svgFont.includes('<font name="CFF Test Regular"'), svgFont);
+  assert(svgFont.includes('font-family="CFF Test"'), svgFont);
+  assert(svgFont.includes("© 2014-2025 Adobe"), svgFont);
+  assert(svgFont.includes("SIL Open Font License"), svgFont);
+  // Numeric CID glyph.name must not crash or leak into name="1466".
+  const svg = ttf2svg(cff, { text: "あ" })[0];
+  assert(svg.includes('data-unicode="あ"'), svg);
+  assert(!/ name="\d+"/.test(svg), svg);
+  assert(svg.includes('<path d="M'), svg);
+  assert(svg.includes("© 2014-2025 Adobe"), svg);
+});
