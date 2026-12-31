@@ -85,3 +85,36 @@ Deno.test("ttf2svgFont: ligature check", () => {
   const glyphsCount = (glyphs.match(/glyph/g) || []).length;
   assert(glyphsCount !== 1);
 });
+
+const robotoFont = ttf2svgFont(roboto);
+
+Deno.test("ttf2svgFont: names and copyright (opentype.js 2.0)", () => {
+  assert(robotoFont.includes('<font name="Roboto Regular"'));
+  assert(robotoFont.includes('font-family="Roboto"'));
+  assert(robotoFont.includes("Copyright 2011 The Roboto Project Authors"));
+  assert(robotoFont.includes("SIL Open Font License"));
+  const svg = ttf2svg(roboto, { text: "a" })[0];
+  assert(svg.includes("Copyright 2011 The Roboto Project Authors"));
+});
+
+Deno.test("ttf2svgFont: compact output", () => {
+  assert(!/\s>/.test(robotoFont), 'space before ">"');
+  assert(!robotoFont.includes("glyph-name"));
+  assert((robotoFont.match(/vert-adv-y/g) || []).length === 1);
+  const glyphLines = robotoFont.split("\n")
+    .filter((line) => line.startsWith("<glyph "));
+  assert(glyphLines.length > 100);
+  assert(glyphLines.every((line) => line.endsWith("/>")));
+  assert(
+    glyphLines.length ===
+      (robotoFont.match(/<glyph /g) || []).length,
+    "one glyph per line",
+  );
+});
+
+Deno.test("ttf2svgFont: path data has no trailing zeros", () => {
+  for (const [, d] of robotoFont.matchAll(/ d="([^"]*)"/g)) {
+    assert(!/\.\d*0(?=[^\d]|$)/.test(d), d);
+    assert(!/\.(?=[^\d]|$)/.test(d), d);
+  }
+});

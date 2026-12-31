@@ -82,31 +82,35 @@ export function toSVG(font, glyph, options = {}) {
   return svgHeader(font, glyph, options) + path + "\n</svg>";
 }
 
-function getInfo(hash) {
-  if (!hash) return "";
-  const arr = Object.values(hash);
-  if (arr.length > 0) {
-    return arr[0];
-  } else {
-    return "";
+// opentype.js 2.0 groups names by platform first:
+// font.names.windows.fullName.en, font.names.macintosh.copyright.en, ...
+// (1.x was font.names.fullName.en). Collect a field's strings across
+// platforms/languages, de-duplicated (macintosh/windows often repeat).
+function nameValues(font, field) {
+  const values = new Set();
+  for (const platform of Object.values(font.names ?? {})) {
+    const hash = platform?.[field];
+    if (!hash) continue;
+    for (const value of Object.values(hash)) {
+      if (value) values.add(value);
+    }
   }
+  return [...values];
+}
+
+function escapeAttr(value) {
+  return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;");
+}
+
+function getInfo(font, field) {
+  return nameValues(font, field)[0] ?? "";
 }
 
 function fontToCopyright(font) {
-  const copyrights = font.names.copyright
-    ? Object.values(font.names.copyright).join("\n")
-    : "";
-  const trademarks = font.names.trademark
-    ? Object.values(font.names.trademark).join("\n")
-    : "";
-  const licenses = font.names.license
-    ? Object.values(font.names.license).join("\n")
-    : "";
-  const licenseURLs = font.names.licenseURL
-    ? Object.values(font.names.licenseURL).join("\n")
-    : "";
-  const infos = [copyrights, trademarks, licenses, licenseURLs];
-  return infos.filter((info) => info).join("\n");
+  const fields = ["copyright", "trademark", "license", "licenseURL"];
+  const infos = fields.flatMap((field) => nameValues(font, field));
+  // "--" would break out of the XML comment this is embedded in.
+  return infos.join("\n").replaceAll("--", "- -");
 }
 
 function glyphHeader(font, options) {
@@ -132,11 +136,11 @@ function glyphHeader(font, options) {
   if (copyright != "") {
     header += `<!--\n${copyright}\n-->\n`;
   }
-  const fontName = getInfo(font.names.fullName);
-  const family = getInfo(font.names.fontFamily);
-  header += `<defs><font${fontName ? ` name="${fontName}"` : ""}` +
+  const fontName = getInfo(font, "fullName");
+  const family = getInfo(font, "fontFamily");
+  header += `<defs><font${fontName ? ` name="${escapeAttr(fontName)}"` : ""}` +
     ` horiz-adv-x="${font.unitsPerEm}" vert-adv-y="${height}">` +
-    `<font-face${family ? ` font-family="${family}"` : ""}` +
+    `<font-face${family ? ` font-family="${escapeAttr(family)}"` : ""}` +
     ` units-per-em="${font.unitsPerEm}" ascent="${font.ascender}"` +
     ` descent="${font.descender}"/>\n`;
   return header;
