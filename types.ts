@@ -7,6 +7,13 @@ export interface GlyphPath {
   toPathData(options?: { flipY?: boolean }): string;
 }
 
+export interface BoundingBox {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
 export interface Glyph {
   unicode?: number;
   // All code points mapped to this glyph (unicode is the first).
@@ -17,6 +24,7 @@ export interface Glyph {
   name?: string | number;
   advanceWidth: number;
   path: GlyphPath;
+  getBoundingBox?: () => BoundingBox;
 }
 
 export interface VariationAxis {
@@ -89,6 +97,17 @@ export interface Font {
 
 export type Metrics = "typo" | "win" | "hhea";
 
+// Single-glyph SVG viewBox:
+// - "metrics" (default): advance width x metrics height; outlines
+//   past it (deep descenders, negative side bearings) clip.
+// - "expand": grow past the metrics box only for glyphs whose
+//   outline exceeds it; ordinary glyphs keep the metrics box, so
+//   no extra whitespace, but sizes vary per glyph.
+// - "uniform": one shared box for every glyph in the conversion,
+//   grown to cover all of them; every SVG gets the same viewBox
+//   (direct toSVG calls see only their own glyph, like "expand").
+export type ViewBox = "metrics" | "expand" | "uniform";
+
 export interface Options {
   text?: string;
   code?: string;
@@ -103,6 +122,7 @@ export interface Options {
   metrics?: Metrics;
   glyphHeight?: number | string;
   translateY?: number;
+  viewBox?: ViewBox;
   removeNotdef?: boolean;
   removeLigatures?: boolean;
   removeIvd?: boolean;

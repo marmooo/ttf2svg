@@ -47,6 +47,14 @@ program
     "Glyph translateY when outputting as SVG",
     Number,
   )
+  .addOption(
+    new Option(
+      "--view-box <string>",
+      "single-glyph SVG viewBox: metrics box, expand per glyph, or one uniform box",
+    )
+      .choices(["metrics", "expand", "uniform"])
+      .default("metrics"),
+  )
   .option("--remove-notdef", "remove .notdef")
   .option(
     "--remove-ligatures",

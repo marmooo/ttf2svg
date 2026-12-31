@@ -29,6 +29,11 @@ ttf2svgFont(font);
 ttf2svgFont(font, { codeFile: "codepoints.lst" });
 // IVD variation sequences (cmap format 14) are included by default;
 // pass { removeIvd: true } to omit them.
+// Single-glyph SVG viewBox: { viewBox: "metrics" } (default) is
+// the font metrics box and outlines past it clip;
+// { viewBox: "expand" } grows it only for glyphs whose outline
+// exceeds it; { viewBox: "uniform" } gives every glyph one shared
+// box grown to cover all of them.
 // Variable fonts: { variation: { wght: 700 } } selects an instance
 // (unspecified axes use their defaults, values clamp to the axis
 // range, unknown axes throw).
@@ -60,6 +65,7 @@ Options:
   --metrics <string>       source of font metrics (choices: "typo", "win", "hhea", default: "typo")
   --glyph-height <number>  Glyph height when outputting as SVG
   --translate-y <number>   Glyph translateY when outputting as SVG
+  --view-box <string>      single-glyph SVG viewBox: metrics box, expand per glyph, or one uniform box (choices: "metrics", "expand", "uniform", default: "metrics")
   --remove-notdef          remove .notdef
   --remove-ligatures       remove ligatures associated with the glyphs
   --variation <string>     variation instance for variable fonts, e.g. wght=700,opsz=14

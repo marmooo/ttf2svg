@@ -590,3 +590,37 @@ Deno.test("second audit: parse errors are friendly", () => {
     "Failed to parse font",
   );
 });
+
+Deno.test("viewBox: metrics / expand / uniform", () => {
+  const viewBoxes = (text: string, options: Options = {}) =>
+    ttf2svg(roboto, { text, ...options }).map((svg) =>
+      svg!.match(/viewBox="([^"]+)"/)![1]
+    );
+  // Roboto j: bbox x -66..346, advance 490, typo box 2048 tall.
+  // metrics (default): the metrics box, clipping the left bearing.
+  assertEquals(viewBoxes("j"), ["0 0 490 2048"]);
+  assertEquals(viewBoxes("j", { viewBox: "metrics" }), ["0 0 490 2048"]);
+  // expand: only overflowing glyphs grow; A is unchanged.
+  assertEquals(viewBoxes("j", { viewBox: "expand" }), ["-66 0 556 2048"]);
+  assertEquals(
+    viewBoxes("A", { viewBox: "expand" }),
+    viewBoxes("A"),
+  );
+  // Bottom overflow (descender past a short glyphHeight) grows
+  // down: translateY 1536 - bbox y1 -437 = 1973.
+  assertEquals(
+    viewBoxes("j", { viewBox: "expand", glyphHeight: 1000 }),
+    ["-66 0 556 1973"],
+  );
+  // uniform: j and A share one box, the union of both expanded
+  // boxes (j minX -66, A advance 1336, height 2048).
+  assertEquals(viewBoxes("jA", { viewBox: "uniform" }), [
+    "-66 0 1402 2048",
+    "-66 0 1402 2048",
+  ]);
+  // ...while expand keeps per-glyph sizes for the same text.
+  assertEquals(viewBoxes("jA", { viewBox: "expand" }), [
+    "-66 0 556 2048",
+    "0 0 1336 2048",
+  ]);
+});

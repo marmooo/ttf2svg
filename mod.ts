@@ -21,6 +21,7 @@ export type {
   Options,
   VariationAxis,
   VariationCoords,
+  ViewBox,
 } from "./types.ts";
 
 export const { parse } = opentype;
@@ -141,12 +142,21 @@ function unicodeSeqAttrValue(value: string): string | null {
     .replaceAll("\n", "&#10;").replaceAll("\r", "&#13;");
 }
 
-function svgHeader(font: Font, glyph: Glyph, options: Options = {}): string {
-  const {
-    width = null,
-    height = null,
-    metrics = "typo",
-  } = options;
+interface ViewBoxRect {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+// Metrics box for one glyph, grown to its outline when expand.
+function glyphViewBox(
+  font: Font,
+  glyph: Glyph,
+  options: Options,
+  expand: boolean,
+): ViewBoxRect {
+  const { metrics = "typo" } = options;
   const os2 = font.tables.os2;
   let asc: number, desc: number;
   if (metrics === "typo" && os2) {
@@ -160,6 +170,33 @@ function svgHeader(font: Font, glyph: Glyph, options: Options = {}): string {
     desc = font.descender;
   }
   if (desc > 0) desc = -desc;
+  const box: ViewBoxRect = {
+    minX: 0,
+    minY: 0,
+    maxX: glyph.advanceWidth,
+    maxY: Number(options.glyphHeight ?? asc - desc),
+  };
+  if (expand && glyph.getBoundingBox) {
+    // Outline in font coords (y up); SVG y = translateY - y.
+    // Grow only: a glyph inside the metrics box is unchanged, so
+    // no extra whitespace appears for ordinary glyphs.
+    const bb = glyph.getBoundingBox();
+    const translateY = options.translateY ?? asc;
+    box.minX = Math.min(box.minX, Math.floor(bb.x1));
+    box.maxX = Math.max(box.maxX, Math.ceil(bb.x2));
+    box.minY = Math.min(box.minY, Math.floor(translateY - bb.y2));
+    box.maxY = Math.max(box.maxY, Math.ceil(translateY - bb.y1));
+  }
+  return box;
+}
+
+function svgHeader(
+  font: Font,
+  glyph: Glyph,
+  options: Options = {},
+  sharedBox?: ViewBoxRect,
+): string {
+  const { width = null, height = null } = options;
   let unicodeAttr = "";
   let nameAttr = "";
   if (typeof glyph.unicode === "number") {
@@ -178,14 +215,20 @@ function svgHeader(font: Font, glyph: Glyph, options: Options = {}): string {
   const heightAttr = height !== null && height !== undefined
     ? `height="${escapeAttr(String(height))}"`
     : "";
-  const vw = glyph.advanceWidth;
-  const vh = options.glyphHeight ?? asc - desc;
+  const { minX, minY, maxX, maxY } = sharedBox ??
+    glyphViewBox(
+      font,
+      glyph,
+      options,
+      options.viewBox !== undefined &&
+        options.viewBox !== "metrics",
+    );
   const copyright = fontToCopyright(font);
   const attrs = [nameAttr, unicodeAttr, widthAttr, heightAttr]
     .filter((attr) => attr).join(" ");
   let svg = `<svg xmlns="http://www.w3.org/2000/svg"${
     attrs ? " " + attrs : ""
-  } viewBox="0 0 ${vw} ${vh}">\n`;
+  } viewBox="${minX} ${minY} ${maxX - minX} ${maxY - minY}">\n`;
   if (copyright != "") {
     svg += `<!--\n${copyright}\n-->\n`;
   }
@@ -196,6 +239,7 @@ export function toSVG(
   font: Font,
   glyph: Glyph,
   options: Options = {},
+  sharedBox?: ViewBoxRect,
 ): string | undefined {
   applyVariation(font, options);
   glyph = variedGlyph(font, glyph, options);
@@ -218,7 +262,7 @@ export function toSVG(
   );
   if (d == "") return undefined;
   const path = `<path d="${d}"/>`;
-  return svgHeader(font, glyph, options) + path + "\n</svg>";
+  return svgHeader(font, glyph, options, sharedBox) + path + "\n</svg>";
 }
 
 // opentype.js 2.0 groups names by platform first:
@@ -508,8 +552,28 @@ export function font2svg(
       `No glyphs found for the given options: ${optionsSummary(options)}`,
     );
   }
+  let sharedBox: ViewBoxRect | undefined;
+  if (options.viewBox === "uniform") {
+    // One box for all: union of every glyph's expanded box.
+    for (const glyph of glyphs) {
+      const box = glyphViewBox(
+        font,
+        variedGlyph(font, glyph, options),
+        options,
+        true,
+      );
+      sharedBox = sharedBox
+        ? {
+          minX: Math.min(sharedBox.minX, box.minX),
+          minY: Math.min(sharedBox.minY, box.minY),
+          maxX: Math.max(sharedBox.maxX, box.maxX),
+          maxY: Math.max(sharedBox.maxY, box.maxY),
+        }
+        : box;
+    }
+  }
   return glyphs.map((glyph) => {
-    return toSVG(font, glyph, options);
+    return toSVG(font, glyph, options, sharedBox);
   });
 }
 
