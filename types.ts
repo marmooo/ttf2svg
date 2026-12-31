@@ -1,0 +1,109 @@
+// Minimal shapes of the opentype.js 2.0 objects this package uses.
+// @types/opentype.js is still 1.3.x: it predates the 2.0 names
+// grouping (platform -> field -> language) and font.variation, so
+// the types are declared locally instead of depending on it.
+
+export interface GlyphPath {
+  toPathData(): string;
+}
+
+export interface Glyph {
+  unicode?: number;
+  // CFF/CID fonts give a number (the CID), not a name.
+  name?: string | number;
+  advanceWidth: number;
+  path: GlyphPath;
+}
+
+export interface VariationAxis {
+  tag: string;
+  minValue: number;
+  defaultValue: number;
+  maxValue: number;
+}
+
+export type VariationCoords = Record<string, number>;
+
+export interface FontVariation {
+  set(coords: VariationCoords): void;
+  get(): VariationCoords;
+  getTransform(glyph: Glyph, coords: VariationCoords): Glyph;
+}
+
+// font.names.windows.fullName.en, font.names.macintosh.copyright.en
+export type FontNames = Record<
+  string,
+  Record<string, Record<string, string>>
+>;
+
+export interface Os2Table {
+  sTypoAscender: number;
+  sTypoDescender: number;
+  sTypoLineGap: number;
+  usWinAscent: number;
+  usWinDescent: number;
+}
+
+export interface LigatureEntry {
+  components: number[];
+  ligGlyph: number;
+}
+
+export interface GsubSubtable {
+  coverage?: {
+    format: number;
+    glyphs?: number[];
+    ranges?: { start: number; end: number }[];
+  };
+  ligatureSets?: LigatureEntry[][];
+}
+
+export interface FontTables {
+  os2?: Os2Table;
+  hhea?: { lineGap?: number };
+  fvar?: { axes: VariationAxis[] };
+  cmap: { glyphIndexMap: Record<string, number> };
+  gsub?: { lookups: { subtables: GsubSubtable[] }[] };
+}
+
+export interface GlyphSet {
+  glyphs: Record<string, Glyph>;
+  length?: number;
+  get(index: number): Glyph;
+}
+
+export interface Font {
+  unitsPerEm: number;
+  ascender: number;
+  descender: number;
+  names?: FontNames;
+  tables: FontTables;
+  glyphs: GlyphSet;
+  variation?: FontVariation;
+  stringToGlyphs(text: string): Glyph[];
+}
+
+export type Metrics = "typo" | "win" | "hhea";
+
+export interface Options {
+  text?: string;
+  code?: string;
+  name?: string;
+  ligature?: string;
+  textFile?: string;
+  codeFile?: string;
+  nameFile?: string;
+  ligatureFile?: string;
+  width?: number | string;
+  height?: number | string;
+  metrics?: Metrics;
+  glyphHeight?: number | string;
+  translateY?: number;
+  removeNotdef?: boolean;
+  removeLigatures?: boolean;
+  removeIvd?: boolean;
+  variation?: VariationCoords | string;
+  // Raw font bytes for cmap format 14 (IVD) parsing; set by
+  // ttf2svgFont, direct font2svgFont callers can pass it too.
+  buffer?: Uint8Array;
+}

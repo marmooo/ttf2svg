@@ -1,9 +1,27 @@
-import opentype from "opentype.js";
-import svgpath from "svgpath";
-import { parseLigatures } from "./ligature.js";
-import { collectIvdEntries } from "./cmap14.js";
+// @types/opentype.js is still 1.3.x (pre-2.0 names/variation),
+// so the import is cast to the local minimal shape in types.ts.
+// @ts-expect-error: opentype.js ships no types
+import opentypeImport from "opentype.js";
 
-export { collectIvdEntries, parseCmap14 } from "./cmap14.js";
+const opentype = opentypeImport as {
+  parse(buffer: ArrayBuffer): Font;
+};
+import svgpath from "svgpath";
+import { parseLigatures } from "./ligature.ts";
+import { collectIvdEntries } from "./cmap14.ts";
+import type { Font, Glyph, Options, VariationCoords } from "./types.ts";
+
+export { collectIvdEntries, parseCmap14 } from "./cmap14.ts";
+export type { Cmap14Entry, IvdEntry } from "./cmap14.ts";
+export type { Ligature } from "./ligature.ts";
+export type {
+  Font,
+  Glyph,
+  Metrics,
+  Options,
+  VariationAxis,
+  VariationCoords,
+} from "./types.ts";
 
 export const { parse } = opentype;
 
@@ -13,8 +31,8 @@ export const { parse } = opentype;
 // over the current coordinates, so the full set is passed).
 // Unknown axes and non-variable fonts throw instead of silently
 // producing the default instance; values clamp to the axis range.
-export function parseVariation(value) {
-  const coords = {};
+export function parseVariation(value: string): VariationCoords {
+  const coords: VariationCoords = {};
   for (const part of value.split(",")) {
     const [tag, raw] = part.split("=").map((text) => text.trim());
     const num = Number(raw);
@@ -28,7 +46,7 @@ export function parseVariation(value) {
   return coords;
 }
 
-function applyVariation(font, options = {}) {
+function applyVariation(font: Font, options: Options = {}): void {
   const variation = options.variation;
   if (!variation) return;
   const coords = typeof variation === "string"
@@ -39,9 +57,9 @@ function applyVariation(font, options = {}) {
       "variation option requires a variable font (no fvar with gvar/cff2)",
     );
   }
-  const axes = font.tables.fvar.axes;
+  const axes = font.tables.fvar!.axes;
   const byTag = new Map(axes.map((axis) => [axis.tag.trim(), axis]));
-  const full = {};
+  const full: VariationCoords = {};
   for (const axis of axes) full[axis.tag] = axis.defaultValue;
   for (const [tag, value] of Object.entries(coords)) {
     const axis = byTag.get(tag.trim());
@@ -62,7 +80,7 @@ function applyVariation(font, options = {}) {
 
 // glyph.path alone ignores variation; the transformed glyph carries
 // the instance outline and (via hvar) advance width.
-function variedGlyph(font, glyph, options = {}) {
+function variedGlyph(font: Font, glyph: Glyph, options: Options = {}): Glyph {
   if (!options.variation || !font.variation) return glyph;
   glyph.path; // ensure points are loaded for gvar interpolation
   return font.variation.getTransform(glyph, font.variation.get());
@@ -70,32 +88,32 @@ function variedGlyph(font, glyph, options = {}) {
 
 // opentype.js emits fixed decimals ("728.50"); trailing zeros are
 // pure weight in a glyph-per-line SVG font.
-function trimPath(d) {
+function trimPath(d: string): string {
   return d
     .replace(/(\.\d*?)0+(?=[^\d]|$)/g, "$1")
     .replace(/\.(?=[^\d]|$)/g, "");
 }
 
-function escapeAttr(value) {
+function escapeAttr(value: string): string {
   return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;")
     .replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
 // '"' keeps the numeric entity downstream parsers already handle;
 // &, <, > must not appear raw or the SVG font is not well-formed XML.
-function unicodeAttrValue(codePoint) {
+function unicodeAttrValue(codePoint: number): string {
   if (codePoint === 34) return "&#34;";
   return escapeAttr(String.fromCodePoint(codePoint));
 }
 
-function svgHeader(font, glyph, options = {}) {
+function svgHeader(font: Font, glyph: Glyph, options: Options = {}): string {
   const {
     width = null,
     height = null,
     metrics = "typo",
   } = options;
   const os2 = font.tables.os2;
-  let asc, desc;
+  let asc: number, desc: number;
   if (metrics === "typo" && os2) {
     asc = os2.sTypoAscender;
     desc = os2.sTypoDescender;
@@ -135,12 +153,16 @@ function svgHeader(font, glyph, options = {}) {
   return svg;
 }
 
-export function toSVG(font, glyph, options = {}) {
+export function toSVG(
+  font: Font,
+  glyph: Glyph,
+  options: Options = {},
+): string | undefined {
   applyVariation(font, options);
   glyph = variedGlyph(font, glyph, options);
   const { metrics = "typo" } = options;
   const os2 = font.tables.os2;
-  let asc;
+  let asc: number;
   if (metrics === "typo" && os2) {
     asc = os2.sTypoAscender;
   } else if (metrics === "win" && os2) {
@@ -164,8 +186,8 @@ export function toSVG(font, glyph, options = {}) {
 // font.names.windows.fullName.en, font.names.macintosh.copyright.en, ...
 // (1.x was font.names.fullName.en). Collect a field's strings across
 // platforms/languages, de-duplicated (macintosh/windows often repeat).
-function nameValues(font, field) {
-  const values = new Set();
+function nameValues(font: Font, field: string): string[] {
+  const values = new Set<string>();
   for (const platform of Object.values(font.names ?? {})) {
     const hash = platform?.[field];
     if (!hash) continue;
@@ -176,21 +198,21 @@ function nameValues(font, field) {
   return [...values];
 }
 
-function getInfo(font, field) {
+function getInfo(font: Font, field: string): string {
   return nameValues(font, field)[0] ?? "";
 }
 
-function fontToCopyright(font) {
+function fontToCopyright(font: Font): string {
   const fields = ["copyright", "trademark", "license", "licenseURL"];
   const infos = fields.flatMap((field) => nameValues(font, field));
   // "--" would break out of the XML comment this is embedded in.
   return infos.join("\n").replaceAll("--", "- -");
 }
 
-function glyphHeader(font, options) {
+function glyphHeader(font: Font, options: Options): string {
   const { metrics = "typo" } = options;
   const os2 = font.tables.os2;
-  let asc, desc, lineGap;
+  let asc: number, desc: number, lineGap: number;
   if (metrics === "typo" && os2) {
     asc = os2.sTypoAscender;
     desc = os2.sTypoDescender;
@@ -220,26 +242,34 @@ function glyphHeader(font, options) {
   return header;
 }
 
-function glyphFooter() {
+function glyphFooter(): string {
   return `</font></defs></svg>`;
 }
 
-export function toSVGFont(font, glyphs, options) {
+export function toSVGFont(
+  font: Font,
+  glyphs: Glyph[],
+  options: Options,
+): string {
   return glyphHeader(font, options) + toGlyphTags(font, glyphs, options) +
     glyphFooter();
 }
 
-export function toGlyphTags(font, glyphs, options) {
+export function toGlyphTags(
+  font: Font,
+  glyphs: Glyph[],
+  options: Options,
+): string {
   applyVariation(font, options);
   // One glyph per line, no indent: diff-friendly without the
   // 3-line split. vert-adv-y is font-level only (glyphs inherit
   // it), glyph-name is dead weight, and horiz-adv-x equal to
   // unitsPerEm is the <font> default, so all three are omitted.
-  const advAttr = (glyph) =>
+  const advAttr = (glyph: Glyph) =>
     glyph.advanceWidth === font.unitsPerEm
       ? ""
       : ` horiz-adv-x="${glyph.advanceWidth}"`;
-  const dAttr = (d) => d ? ` d="${trimPath(d)}"` : "";
+  const dAttr = (d: string) => d ? ` d="${trimPath(d)}"` : "";
   let svg = "";
   for (let i = 0; i < glyphs.length; i++) {
     const glyph = variedGlyph(font, glyphs[i], options);
@@ -283,8 +313,14 @@ export function toGlyphTags(font, glyphs, options) {
 // Needs the raw font bytes (options.buffer, set by ttf2svgFont):
 // opentype.js does not parse format 14. WOFF/WOFF2 tables are
 // compressed, so IVD is skipped for them.
-function ivdGlyphTags(font, glyphs, options, advAttr, dAttr) {
-  const buffer = options.buffer;
+function ivdGlyphTags(
+  font: Font,
+  glyphs: Glyph[],
+  options: Options,
+  advAttr: (glyph: Glyph) => string,
+  dAttr: (d: string) => string,
+): string {
+  const buffer = options.buffer!;
   const magic = String.fromCharCode(...buffer.subarray(0, 4));
   if (magic === "wOFF" || magic === "wOF2") return "";
   const bases = new Set(
@@ -309,17 +345,19 @@ function ivdGlyphTags(font, glyphs, options, advAttr, dAttr) {
   return svg;
 }
 
-function filterByNameSet(font, nameSet) {
-  const result = [];
+function filterByNameSet(font: Font, nameSet: Set<string>): Glyph[] {
+  const result: Glyph[] = [];
   for (const glyph of Object.values(font.glyphs.glyphs)) {
-    if (nameSet.has(glyph.name)) result.push(glyph);
+    if (typeof glyph.name === "string" && nameSet.has(glyph.name)) {
+      result.push(glyph);
+    }
   }
   return result;
 }
 
-function filterByLigatureSet(font, ligatureSet) {
+function filterByLigatureSet(font: Font, ligatureSet: Set<string>): Glyph[] {
   const glyphs = font.glyphs.glyphs;
-  const result = [];
+  const result: Glyph[] = [];
   for (const ligature of parseLigatures(font)) {
     if (ligatureSet.has(ligature.name)) {
       const glyph = glyphs[ligature.by.toString()];
@@ -329,7 +367,7 @@ function filterByLigatureSet(font, ligatureSet) {
   return result;
 }
 
-export function filterGlyphs(font, options = {}) {
+export function filterGlyphs(font: Font, options: Options = {}): Glyph[] {
   if (options.textFile) {
     const text = Deno.readTextFileSync(options.textFile);
     const glyphString = text.trimEnd().replace(/\n/g, "");
@@ -364,7 +402,10 @@ export function filterGlyphs(font, options = {}) {
   }
 }
 
-export function font2svg(font, options) {
+export function font2svg(
+  font: Font,
+  options: Options,
+): (string | undefined)[] {
   applyVariation(font, options);
   const glyphs = filterGlyphs(font, options);
   if (glyphs.length < 1) {
@@ -377,19 +418,40 @@ export function font2svg(font, options) {
   });
 }
 
-export function ttf2svg(uint8array, options = {}) {
-  const font = parse(uint8array.buffer);
+// opentype.js parse takes a whole ArrayBuffer; a pooled Uint8Array
+// (Node Buffer) may be a view into a larger buffer.
+function toArrayBuffer(uint8array: Uint8Array): ArrayBuffer {
+  if (
+    uint8array.byteOffset === 0 &&
+    uint8array.byteLength === uint8array.buffer.byteLength
+  ) {
+    return uint8array.buffer as ArrayBuffer;
+  }
+  return uint8array.buffer.slice(
+    uint8array.byteOffset,
+    uint8array.byteOffset + uint8array.byteLength,
+  ) as ArrayBuffer;
+}
+
+export function ttf2svg(
+  uint8array: Uint8Array,
+  options: Options = {},
+): (string | undefined)[] {
+  const font = parse(toArrayBuffer(uint8array));
   return font2svg(font, options);
 }
 
-export function ttf2svgFont(uint8array, options = {}) {
-  const font = parse(uint8array.buffer);
+export function ttf2svgFont(
+  uint8array: Uint8Array,
+  options: Options = {},
+): string {
+  const font = parse(toArrayBuffer(uint8array));
   // buffer carries the raw bytes for cmap format 14 (IVD) parsing;
   // direct font2svgFont callers can pass it the same way.
   return font2svgFont(font, { ...options, buffer: uint8array });
 }
 
-export function font2svgFont(font, options = {}) {
+export function font2svgFont(font: Font, options: Options = {}): string {
   applyVariation(font, options);
   const glyphs = filterGlyphs(font, options);
   return toSVGFont(font, glyphs, options);

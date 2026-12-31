@@ -7,8 +7,9 @@ import {
   toGlyphTags,
   ttf2svg,
   ttf2svgFont,
-} from "./mod.js";
-import { parseLigatures } from "./ligature.js";
+} from "./mod.ts";
+import type { Font, Glyph, Options } from "./mod.ts";
+import { parseLigatures } from "./ligature.ts";
 import { assert, assertEquals, assertThrows } from "@std/assert";
 
 const roboto = Deno.readFileSync("./test/Roboto-Regular.ttf");
@@ -103,7 +104,7 @@ Deno.test("ttf2svgFont: names and copyright (opentype.js 2.0)", () => {
   assert(robotoFont.includes('font-family="Roboto"'));
   assert(robotoFont.includes("Copyright 2011 The Roboto Project Authors"));
   assert(robotoFont.includes("SIL Open Font License"));
-  const svg = ttf2svg(roboto, { text: "a" })[0];
+  const svg = ttf2svg(roboto, { text: "a" })[0]!;
   assert(svg.includes("Copyright 2011 The Roboto Project Authors"));
 });
 
@@ -131,13 +132,13 @@ Deno.test("ttf2svgFont: path data has no trailing zeros", () => {
 
 // --- Regression tests for the whole API surface ---
 
-const glyphLines = (svgFont) =>
+const glyphLines = (svgFont: string) =>
   svgFont.split("\n").filter((line) => line.startsWith("<glyph "));
 
 Deno.test("ttf2svgFont: glyph count matches cmap, order and duplicates kept", () => {
-  const font = parse(roboto.buffer);
+  const font = parse(roboto.buffer as ArrayBuffer);
   const unicodeCount = Object.values(font.glyphs.glyphs)
-    .filter((glyph) => glyph.unicode).length;
+    .filter((glyph: Glyph) => glyph.unicode).length;
   const lines = glyphLines(
     ttf2svgFont(roboto, { removeLigatures: true }),
   );
@@ -163,7 +164,7 @@ Deno.test("ttf2svgFont: XML-special unicode values are escaped", () => {
   assert(lines[1].startsWith('<glyph unicode="&amp;"'));
   assert(lines[2].startsWith('<glyph unicode="&lt;"'));
   assert(lines[3].startsWith('<glyph unicode="&gt;"'));
-  const svg = ttf2svg(roboto, { text: "&" })[0];
+  const svg = ttf2svg(roboto, { text: "&" })[0]!;
   assert(svg.includes('data-unicode="&amp;"'));
 });
 
@@ -184,8 +185,8 @@ Deno.test("toGlyphTags: supplementary-plane unicode and no glyph-name", () => {
     advanceWidth: 1000,
     path: { toPathData: () => "M0 0L10 10Z" },
   };
-  const tags = toGlyphTags(fakeFont, [glyph], {});
-  const line = glyphLines(tags)[0];
+  const tags = toGlyphTags(fakeFont as unknown as Font, [glyph], {});
+  const line = glyphLines(tags)[0]!;
   assert(line.startsWith(`<glyph unicode="${String.fromCodePoint(0x20000)}"`));
   assert(!tags.includes("glyph-name"));
   // advanceWidth === unitsPerEm is the <font> default: omitted.
@@ -204,13 +205,13 @@ Deno.test("toGlyphTags: empty path gets unique placeholder, blank glyph omits d"
       }),
     },
   };
-  const empty = (unicode) => ({
+  const empty = (unicode: number): Glyph => ({
     unicode,
     advanceWidth: 500,
     path: { toPathData: () => "M0 0L0 0Z" },
   });
   const lines = glyphLines(
-    toGlyphTags(fakeFont, [empty(0x61), empty(0x62)], {}),
+    toGlyphTags(fakeFont as unknown as Font, [empty(0x61), empty(0x62)], {}),
   );
   assert(lines[0].includes('d="M0 0Z"'));
   assert(lines[1].includes('d="M0 1Z"'));
@@ -226,7 +227,7 @@ Deno.test("ttf2svgFont: horiz-adv-x present only when not unitsPerEm", () => {
     ttf2svgFont(roboto, { text: "a", removeLigatures: true }),
   )[0];
   assert(a.includes('horiz-adv-x="1114"'), a);
-  const home = glyphLines(homeFont)[0];
+  const home = glyphLines(homeFont)[0]!;
   assert(!home.includes("horiz-adv-x"), home);
   assert(homeFont.includes("<missing-glyph d="));
 });
@@ -256,31 +257,31 @@ Deno.test("parseLigatures: supplementary-plane components survive", () => {
       },
     },
   };
-  const [ligature] = [...parseLigatures(font)];
+  const [ligature] = [...parseLigatures(font as unknown as Font)];
   assertEquals(ligature.name, String.fromCodePoint(0x20000) + "a");
   assertEquals(ligature.by, 3);
 });
 
 Deno.test("ttf2svg: metrics sources, size attrs, translateY", () => {
-  const viewBox = (options) =>
-    ttf2svg(roboto, { text: "a", ...options })[0]
-      .match(/viewBox="0 0 1114 (\d+)"/)[1];
+  const viewBox = (options: Options) =>
+    ttf2svg(roboto, { text: "a", ...options })[0]!
+      .match(/viewBox="0 0 1114 (\d+)"/)![1];
   assertEquals(viewBox({ metrics: "typo" }), "2048");
   assertEquals(viewBox({ metrics: "win" }), "2458");
   assertEquals(viewBox({ metrics: "hhea" }), "2400");
-  const vert = (metrics) =>
+  const vert = (metrics: Options["metrics"]) =>
     ttf2svgFont(roboto, { text: "a", metrics })
-      .match(/vert-adv-y="(\d+)"/)[1];
+      .match(/vert-adv-y="(\d+)"/)![1];
   assertEquals(vert("typo"), "2150");
   assertEquals(vert("win"), "2458");
   assertEquals(vert("hhea"), "2400");
-  const svg = ttf2svg(roboto, { text: "a", width: 100, height: 200 })[0];
+  const svg = ttf2svg(roboto, { text: "a", width: 100, height: 200 })[0]!;
   assert(svg.includes('width="100"'));
   assert(svg.includes('height="200"'));
-  const firstY = (options) =>
+  const firstY = (options: Options) =>
     Number(
-      ttf2svg(roboto, { text: "a", ...options })[0]
-        .match(/<path d="M[\d.]+[ ,]?(-[\d.]+|[\d.]+)/)[1],
+      ttf2svg(roboto, { text: "a", ...options })[0]!
+        .match(/<path d="M[\d.]+[ ,]?(-[\d.]+|[\d.]+)/)![1],
     );
   assertEquals(
     firstY({ translateY: 1000 }) - firstY({ translateY: 500 }),
@@ -289,10 +290,10 @@ Deno.test("ttf2svg: metrics sources, size attrs, translateY", () => {
 });
 
 Deno.test("ttf2svg: single SVG shape", () => {
-  const svg = ttf2svg(roboto, { text: "a" })[0];
+  const svg = ttf2svg(roboto, { text: "a" })[0]!;
   assert(svg.startsWith('<svg xmlns="http://www.w3.org/2000/svg" '));
   assert(svg.includes('data-unicode="a"'));
-  assert(homeSvg[0].includes('name="home"'));
+  assert(homeSvg[0]!.includes('name="home"'));
   assert(svg.includes('<path d="M'));
   assert(svg.endsWith("</svg>"));
   assert(!svg.includes("  "), "double space");
@@ -301,13 +302,13 @@ Deno.test("ttf2svg: single SVG shape", () => {
 Deno.test("filterGlyphs: file options match inline options", () => {
   const dir = Deno.makeTempDirSync();
   try {
-    const write = (name, text) => {
+    const write = (name: string, text: string) => {
       const path = `${dir}/${name}`;
       Deno.writeTextFileSync(path, text);
       return path;
     };
-    const font = parse(materialIcons.buffer);
-    const names = (glyphs) => glyphs.map((glyph) => glyph.name);
+    const font = parse(materialIcons.buffer as ArrayBuffer);
+    const names = (glyphs: Glyph[]) => glyphs.map((glyph) => glyph.name);
     assertEquals(
       names(filterGlyphs(font, { textFile: write("t.txt", "ab\n") })),
       names(filterGlyphs(font, { text: "ab" })),
@@ -357,19 +358,25 @@ Deno.test("CFF: glyph-name absent, unicode first, advance omission", () => {
   const lines = glyphLines(svgFont);
   // 4 base glyphs + 2 IVD sequences for 漢 (U+FE00, U+E0101).
   assertEquals(lines.length, 6);
-  assert(lines.every((line) => line.startsWith('<glyph unicode="')), lines);
+  assert(lines.every((line) => line.startsWith('<glyph unicode="')));
   const byUnicode = new Map(
-    lines.map((line) => [line.match(/unicode="([^"]*)"/)[1], line]),
+    lines.map((line) => [line.match(/unicode="([^"]*)"/)![1], line]),
   );
   // advanceWidth === unitsPerEm (1000): horiz-adv-x omitted.
-  assert(!byUnicode.get("あ").includes("horiz-adv-x"), byUnicode.get("あ"));
-  assert(!byUnicode.get("漢").includes("horiz-adv-x"), byUnicode.get("漢"));
+  assert(!byUnicode.get("あ")!.includes("horiz-adv-x"), byUnicode.get("あ")!);
+  assert(!byUnicode.get("漢")!.includes("horiz-adv-x"), byUnicode.get("漢")!);
   // Proportional advances are kept.
-  assert(byUnicode.get("A").includes('horiz-adv-x="608"'), byUnicode.get("A"));
-  assert(byUnicode.get(" ").includes('horiz-adv-x="224"'), byUnicode.get(" "));
+  assert(
+    byUnicode.get("A")!.includes('horiz-adv-x="608"'),
+    byUnicode.get("A")!,
+  );
+  assert(
+    byUnicode.get(" ")!.includes('horiz-adv-x="224"'),
+    byUnicode.get(" ")!,
+  );
   // Cubic CFF outlines produce real path data; space has none.
-  assert(/ d="M[^"]*C/.test(byUnicode.get("あ")), byUnicode.get("あ"));
-  assert(!byUnicode.get(" ").includes(' d="'), byUnicode.get(" "));
+  assert(/ d="M[^"]*C/.test(byUnicode.get("あ")!), byUnicode.get("あ")!);
+  assert(!byUnicode.get(" ")!.includes(' d="'), byUnicode.get(" ")!);
 });
 
 Deno.test("CFF: names, copyright, single-glyph SVG", () => {
@@ -379,7 +386,7 @@ Deno.test("CFF: names, copyright, single-glyph SVG", () => {
   assert(svgFont.includes("© 2014-2025 Adobe"), svgFont);
   assert(svgFont.includes("SIL Open Font License"), svgFont);
   // Numeric CID glyph.name must not crash or leak into name="1466".
-  const svg = ttf2svg(cff, { text: "あ" })[0];
+  const svg = ttf2svg(cff, { text: "あ" })[0]!;
   assert(svg.includes('data-unicode="あ"'), svg);
   assert(!/ name="\d+"/.test(svg), svg);
   assert(svg.includes('<path d="M'), svg);
@@ -397,22 +404,22 @@ Deno.test("IVD: sequence glyphs emitted, count matches cmap14", () => {
   assertEquals(entries.length, 3); // default sequence excluded
   const lines = glyphLines(ttf2svgFont(ivdFont, { removeLigatures: true }));
   const sequences = lines.filter((line) =>
-    [...line.match(/unicode="([^"]*)"/)[1]].length === 2
+    [...line.match(/unicode="([^"]*)"/)![1]].length === 2
   );
   assertEquals(sequences.length, entries.length);
-  const unicodes = lines.map((line) => line.match(/unicode="([^"]*)"/)[1]);
+  const unicodes = lines.map((line) => line.match(/unicode="([^"]*)"/)![1]);
   assertEquals(new Set(unicodes).size, unicodes.length); // no duplicates
-  assert(unicodes.includes("a\u{E0100}"), unicodes);
-  assert(unicodes.includes("\u{1F600}\u{E0100}"), unicodes);
-  assert(unicodes.includes("A\u{FE00}"), unicodes);
-  assert(!unicodes.includes("c\u{FE00}"), unicodes); // default: no glyph
+  assert(unicodes.includes("a\u{E0100}"), unicodes.join(" "));
+  assert(unicodes.includes("\u{1F600}\u{E0100}"), unicodes.join(" "));
+  assert(unicodes.includes("A\u{FE00}"), unicodes.join(" "));
+  assert(!unicodes.includes("c\u{FE00}"), unicodes.join(" ")); // default: no glyph
   // Sequence glyph carries the target glyph's outline (a+VS -> b).
   const byUnicode = new Map(
-    lines.map((line) => [line.match(/unicode="([^"]*)"/)[1], line]),
+    lines.map((line) => [line.match(/unicode="([^"]*)"/)![1], line]),
   );
-  const d = (line) => line.match(/ d="([^"]*)"/)?.[1];
-  assertEquals(d(byUnicode.get("a\u{E0100}")), d(byUnicode.get("b")));
-  assertEquals(d(byUnicode.get("A\u{FE00}")), d(byUnicode.get("a")));
+  const d = (line: string) => line.match(/ d="([^"]*)"/)?.[1];
+  assertEquals(d(byUnicode.get("a\u{E0100}")!), d(byUnicode.get("b")!));
+  assertEquals(d(byUnicode.get("A\u{FE00}")!), d(byUnicode.get("a")!));
 });
 
 Deno.test("IVD: removeIvd and filtered bases", () => {
@@ -423,7 +430,7 @@ Deno.test("IVD: removeIvd and filtered bases", () => {
   // Filtered: only sequences whose base is selected.
   const onlyA = glyphLines(
     ttf2svgFont(ivdFont, { text: "a", removeLigatures: true }),
-  ).map((line) => line.match(/unicode="([^"]*)"/)[1]);
+  ).map((line) => line.match(/unicode="([^"]*)"/)![1]);
   assertEquals(onlyA, ["a", "a\u{E0100}"]);
   // Fonts without format 14 are unaffected.
   assertEquals(collectIvdEntries(roboto).length, 0);
@@ -437,17 +444,17 @@ Deno.test("IVD: removeIvd and filtered bases", () => {
 const vf = Deno.readFileSync("./test/vf-test.ttf");
 
 Deno.test("variation: wght instance changes path and advance", () => {
-  const line = (options) =>
+  const line = (options: Options) =>
     glyphLines(ttf2svgFont(vf, { text: "a", ...options }))[0];
   const regular = line({ variation: { wght: 400 } });
   const bold = line({ variation: { wght: 700 } });
-  const d = (text) => text.match(/ d="([^"]*)"/)[1];
-  const adv = (text) => Number(text.match(/horiz-adv-x="(\d+)"/)[1]);
+  const d = (text: string) => text.match(/ d="([^"]*)"/)![1];
+  const adv = (text: string) => Number(text.match(/horiz-adv-x="(\d+)"/)![1]);
   assert(d(bold) !== d(regular), bold);
   assert(adv(bold) !== adv(regular), `${adv(bold)} vs ${adv(regular)}`);
   // Single-glyph SVG: outline and viewBox width follow the instance.
-  const svg400 = ttf2svg(vf, { text: "a", variation: { wght: 400 } })[0];
-  const svg700 = ttf2svg(vf, { text: "a", variation: { wght: 700 } })[0];
+  const svg400 = ttf2svg(vf, { text: "a", variation: { wght: 400 } })[0]!;
+  const svg700 = ttf2svg(vf, { text: "a", variation: { wght: 700 } })[0]!;
   assert(svg400 !== svg700);
   assert(svg700.includes(`viewBox="0 0 ${adv(bold)} `), svg700);
 });
@@ -462,17 +469,17 @@ Deno.test("variation: default unchanged, axes reset, values clamp", () => {
   );
   // On a reused font object, unspecified axes reset to defaults:
   // wdth-only after wght=700 must not keep the bold weight.
-  const font = parse(vf.slice().buffer);
+  const font = parse(vf.slice().buffer as ArrayBuffer);
   font2svgFont(font, { text: "a", variation: { wght: 700 } });
   assertEquals(
     font2svgFont(font, { text: "a", variation: { wdth: 75 } }),
     ttf2svgFont(vf, { text: "a", variation: { wdth: 75 } }),
   );
   // wdth narrows the advance.
-  const adv = (options) =>
+  const adv = (options: Options) =>
     Number(
-      glyphLines(ttf2svgFont(vf, { text: "a", ...options }))[0]
-        .match(/horiz-adv-x="(\d+)"/)[1],
+      glyphLines(ttf2svgFont(vf, { text: "a", ...options }))[0]!
+        .match(/horiz-adv-x="(\d+)"/)![1],
     );
   assert(adv({ variation: { wdth: 75 } }) < adv({}), "wdth advance");
 });

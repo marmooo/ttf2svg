@@ -1,4 +1,15 @@
 // cmap format 14 parsing + IVD entry collection.
+
+export interface Cmap14Entry {
+  defaultRanges: [number, number][];
+  nonDefault: Map<number, number>;
+}
+
+export interface IvdEntry {
+  base: number;
+  vs: number;
+  glyphID: number;
+}
 // Adapted from web-glyph src/lib/cmap14.ts, itself adapted from
 // kanji-dict scripts/lib/cmap14.js and scripts/lib/ivd-entries.js.
 
@@ -8,11 +19,11 @@
 // nonDefault}> where nonDefault is Map<baseCp, glyphID>. Only
 // non-default sequences have a distinct glyph; default ones render
 // as the base.
-export function parseCmap14(buf) {
+export function parseCmap14(buf: Uint8Array): Map<number, Cmap14Entry> {
   const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-  const u16 = (o) => view.getUint16(o, false);
-  const u32 = (o) => view.getUint32(o, false);
-  const u24 = (o) =>
+  const u16 = (o: number) => view.getUint16(o, false);
+  const u32 = (o: number) => view.getUint32(o, false);
+  const u24 = (o: number) =>
     (view.getUint8(o) << 16) | (view.getUint8(o + 1) << 8) |
     view.getUint8(o + 2);
   // TTC: use the first font's table directory.
@@ -48,7 +59,7 @@ export function parseCmap14(buf) {
       break;
     }
   }
-  const result = new Map();
+  const result = new Map<number, Cmap14Entry>();
   if (subtableOffset === -1) return result; // no IVS data
   const format = u16(subtableOffset);
   if (format !== 14) {
@@ -60,7 +71,7 @@ export function parseCmap14(buf) {
     const varSelector = u24(recordOffset);
     const defaultUVSOffset = u32(recordOffset + 3);
     const nonDefaultUVSOffset = u32(recordOffset + 7);
-    const defaultRanges = [];
+    const defaultRanges: [number, number][] = [];
     if (defaultUVSOffset !== 0) {
       const base = subtableOffset + defaultUVSOffset;
       const numRanges = u32(base);
@@ -70,7 +81,7 @@ export function parseCmap14(buf) {
         defaultRanges.push([start, start + view.getUint8(o + 3)]);
       }
     }
-    const nonDefault = new Map();
+    const nonDefault = new Map<number, number>();
     if (nonDefaultUVSOffset !== 0) {
       const base = subtableOffset + nonDefaultUVSOffset;
       const numMappings = u32(base);
@@ -86,8 +97,8 @@ export function parseCmap14(buf) {
 
 // Non-default variation sequences of one font, sorted by (base, vs)
 // (kanji-dict scripts/lib/ivd-entries.js collectIvdEntries, per font).
-export function collectIvdEntries(bytes) {
-  const entries = [];
+export function collectIvdEntries(bytes: Uint8Array): IvdEntry[] {
+  const entries: IvdEntry[] = [];
   for (const [vs, { nonDefault }] of parseCmap14(bytes)) {
     for (const [base, glyphID] of nonDefault) {
       entries.push({ base, vs, glyphID });

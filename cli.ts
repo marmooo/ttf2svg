@@ -1,5 +1,6 @@
 import { Command, Option } from "commander";
-import { parseVariation, ttf2svg, ttf2svgFont } from "./mod.js";
+import { parseVariation, ttf2svg, ttf2svgFont } from "./mod.ts";
+import type { Options } from "./mod.ts";
 
 const program = new Command();
 program
@@ -55,7 +56,7 @@ program
 program.parse();
 
 const fontPath = program.args[0];
-const options = program.opts();
+const options = program.opts() as Options & { font?: boolean };
 
 const font = Deno.readFileSync(fontPath);
 if (options.font) {
