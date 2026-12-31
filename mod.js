@@ -1,8 +1,8 @@
-import { parse } from "opentype.js";
+import opentype from "opentype.js";
 import svgpath from "svgpath";
 import { parseLigatures } from "./ligature.js";
 
-export { parse };
+export const { parse } = opentype;
 
 function svgHeader(font, glyph, options = {}) {
   const {
