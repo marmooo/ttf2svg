@@ -8,16 +8,37 @@ export interface Ligature {
 
 type ReverseGlyphIndexMap = Record<number, string>;
 
-function* parseCoverageFormat1(
+// Coverage glyphs in order, generated lazily: format 2 ranges
+// must not be expanded into an array first, since a crafted
+// coverage table can hold thousands of full-range records
+// (measured: 1000 ranges spanning 0..65535 expanded to a 65M
+// entry array, 6.5 s / ~590 MiB, for one ligature set). Only
+// the first ligatureSets.length glyphs are ever consulted.
+function* coverageGlyphs(subtable: GsubSubtable): Generator<number> {
+  const coverage = subtable.coverage!;
+  if (coverage.format === 1) {
+    yield* coverage.glyphs ?? [];
+  } else {
+    for (const range of coverage.ranges ?? []) {
+      for (let glyphID = range.start; glyphID <= range.end; glyphID++) {
+        yield glyphID;
+      }
+    }
+  }
+}
+
+function* parseSubtable(
   subtable: GsubSubtable,
   reverseGlyphIndexMap: ReverseGlyphIndexMap,
 ): Generator<Ligature> {
   if (!subtable.ligatureSets) return;
-  for (let i = 0; i < subtable.ligatureSets.length; i++) {
-    for (const ligature of subtable.ligatureSets[i]) {
-      const initialIndex = subtable.coverage!.glyphs![i];
-      if (!(initialIndex in reverseGlyphIndexMap)) continue;
-      const coverage1 = Number(reverseGlyphIndexMap[initialIndex]);
+  const coverage = coverageGlyphs(subtable);
+  for (const ligatureSet of subtable.ligatureSets) {
+    const initialIndex = coverage.next().value as number | undefined;
+    if (initialIndex === undefined) return;
+    if (!(initialIndex in reverseGlyphIndexMap)) continue;
+    const coverage1 = Number(reverseGlyphIndexMap[initialIndex]);
+    for (const ligature of ligatureSet) {
       if (ligature.components.some((c) => !(c in reverseGlyphIndexMap))) {
         continue;
       }
@@ -32,35 +53,6 @@ function* parseCoverageFormat1(
   }
 }
 
-function* parseCoverageFormat2(
-  subtable: GsubSubtable,
-  reverseGlyphIndexMap: ReverseGlyphIndexMap,
-): Generator<Ligature> {
-  if (!subtable.ligatureSets) return;
-  const coverage2: number[] = [];
-  subtable.coverage!.ranges!.forEach((coverage) => {
-    for (let c = coverage.start; c <= coverage.end; c++) {
-      coverage2.push(c);
-    }
-  });
-  for (let i = 0; i < subtable.ligatureSets.length; i++) {
-    for (const ligature of subtable.ligatureSets[i]) {
-      if (!(coverage2[i] in reverseGlyphIndexMap)) continue;
-      const coverage = Number(reverseGlyphIndexMap[coverage2[i]]);
-      if (ligature.components.some((c) => !(c in reverseGlyphIndexMap))) {
-        continue;
-      }
-      const components = ligature.components.map((component) => {
-        const codePoint = Number(reverseGlyphIndexMap[component]);
-        return String.fromCodePoint(codePoint);
-      });
-      const name = String.fromCodePoint(coverage) + components.join("");
-      const sub = [coverage2[i], ...ligature.components];
-      yield { name, sub, by: ligature.ligGlyph };
-    }
-  }
-}
-
 // https://github.com/opentypejs/opentype.js/issues/384
 // https://jsfiddle.net/nvbajtmo/
 export function* parseLigatures(font: Font): Generator<Ligature> {
@@ -69,18 +61,19 @@ export function* parseLigatures(font: Font): Generator<Ligature> {
   const glyphIndexMap = font.tables.cmap.glyphIndexMap;
   const reverseGlyphIndexMap: ReverseGlyphIndexMap = {};
   Object.keys(glyphIndexMap).forEach((codePoint) => {
+    // A cmap format 12/13 group can claim code points past
+    // U+10FFFF; String.fromCodePoint on one throws RangeError
+    // and would abort the whole conversion. Such a mapping
+    // names no character, so it cannot form a ligature name.
+    const cp = Number(codePoint);
+    if (!Number.isInteger(cp) || cp < 0 || cp > 0x10ffff) return;
     const value = glyphIndexMap[codePoint];
     reverseGlyphIndexMap[value] = codePoint;
   });
   for (const lookup of gsub.lookups) {
     for (const subtable of lookup.subtables) {
-      const coverage = subtable.coverage;
-      if (!coverage) continue;
-      if (coverage.format === 1) {
-        yield* parseCoverageFormat1(subtable, reverseGlyphIndexMap);
-      } else {
-        yield* parseCoverageFormat2(subtable, reverseGlyphIndexMap);
-      }
+      if (!subtable.coverage) continue;
+      yield* parseSubtable(subtable, reverseGlyphIndexMap);
     }
   }
 }

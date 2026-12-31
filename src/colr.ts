@@ -114,6 +114,8 @@ export class ColrInfo {
   #layers: V0Layer[];
   #v1: Map<number, Paint>;
   #clips: ClipRange[];
+  #clipIndex: (ClipBox | null)[] | null = null;
+  #referencedCache = new Map<number, Set<number>>();
   #palettes: PaletteSource;
 
   constructor(
@@ -148,15 +150,53 @@ export class ColrInfo {
   }
 
   clipBoxFor(glyphID: number): ClipBox | null {
-    // Ranges are stored, not expanded per glyph: a crafted clip
-    // list with thousands of full-range records otherwise
-    // materializes tens of millions of map entries. Last record
-    // wins, as the previous map expansion behaved.
+    // Last record wins. A linear scan per glyph is quadratic
+    // when both the clip list and the color glyph count are
+    // large (measured: 100k records x 1000 lookups = 0.4 s,
+    // and a full conversion looks up every color glyph), so a
+    // long list is indexed once over the u16 glyph ID domain.
+    // The index is built last-record-first with a union-find
+    // "next unassigned glyph" skip, so each glyph is assigned
+    // once however wide or overlapping the ranges are: the
+    // build stays O(records + 65536), never records x range.
+    if (this.#clips.length > 1024) {
+      this.#clipIndex ??= this.#buildClipIndex();
+      return this.#clipIndex[glyphID] ?? null;
+    }
     for (let i = this.#clips.length - 1; i >= 0; i--) {
       const range = this.#clips[i];
       if (glyphID >= range.start && glyphID <= range.end) return range.box;
     }
     return null;
+  }
+
+  #buildClipIndex(): (ClipBox | null)[] {
+    const index: (ClipBox | null)[] = new Array(65536).fill(null);
+    const parent = new Int32Array(65537);
+    for (let i = 0; i <= 65536; i++) parent[i] = i;
+    const find = (x: number): number => {
+      let root = x;
+      while (parent[root] !== root) root = parent[root];
+      while (parent[x] !== root) {
+        const next = parent[x];
+        parent[x] = root;
+        x = next;
+      }
+      return root;
+    };
+    for (let i = this.#clips.length - 1; i >= 0; i--) {
+      const range = this.#clips[i];
+      const end = Math.min(range.end, 65535);
+      for (
+        let glyphID = find(Math.max(range.start, 0));
+        glyphID <= end;
+        glyphID = find(glyphID)
+      ) {
+        index[glyphID] = range.box;
+        parent[glyphID] = glyphID + 1; // assigned; skip next time
+      }
+    }
+    return index;
   }
 
   // Palette color, "currentColor" for the foreground index
@@ -176,6 +216,14 @@ export class ColrInfo {
   // and long PaintColrGlyph chains otherwise expand
   // exponentially or overflow the stack.
   referencedGlyphs(glyphID: number): Set<number> {
+    // Cached per glyph: a full conversion asks once per color
+    // glyph, and thousands of glyphs can share one paint
+    // subtree through PaintColrGlyph, which would otherwise be
+    // re-walked for every one of them. Only completed results
+    // are cached (a glyph still being walked is not), and
+    // callers get a copy so they cannot poison the cache.
+    const cached = this.#referencedCache.get(glyphID);
+    if (cached) return new Set(cached);
     const result = new Set<number>();
     const seenGlyphs = new Set<number>();
     const seenPaints = new Set<Paint>();
@@ -210,6 +258,11 @@ export class ColrInfo {
       const id = glyphStack.pop();
       if (id === undefined || seenGlyphs.has(id)) continue;
       seenGlyphs.add(id);
+      const hit = id === glyphID ? undefined : this.#referencedCache.get(id);
+      if (hit) {
+        for (const referenced of hit) result.add(referenced);
+        continue;
+      }
       const paint = this.#v1.get(id);
       if (paint) {
         paintStack.push(paint);
@@ -225,7 +278,8 @@ export class ColrInfo {
         }
       }
     }
-    return result;
+    this.#referencedCache.set(glyphID, result);
+    return new Set(result);
   }
 }
 
@@ -852,6 +906,7 @@ export class ColorRenderer {
       body = this.#renderPaint(paint, stack, 0);
     } else {
       const layers = this.#info.layersFor(glyphID) ?? [];
+      this.#charge(layers.length);
       body = layers.map((layer) => {
         const d = this.#pathForGlyph(layer.glyphID);
         if (!d) return "";
@@ -1060,25 +1115,30 @@ export class ColorRenderer {
     if (t <= stops[0].offset) return resolve(stops[0]);
     const lastStop = stops[stops.length - 1];
     if (t >= lastStop.offset) return resolve(lastStop);
-    for (let i = 1; i < stops.length; i++) {
-      if (t <= stops[i].offset) {
-        const a = resolve(stops[i - 1]);
-        const b = resolve(stops[i]);
-        const span = stops[i].offset - stops[i - 1].offset;
-        const f = span === 0 ? 1 : (t - stops[i - 1].offset) / span;
-        // Interpolate premultiplied, as COLR renderers do.
-        const alpha = a.a + (b.a - a.a) * f;
-        const mix = (x: number, y: number) =>
-          alpha === 0 ? 0 : (x * a.a + (y * b.a - x * a.a) * f) / alpha;
-        return {
-          r: mix(a.r, b.r),
-          g: mix(a.g, b.g),
-          b: mix(a.b, b.b),
-          a: alpha,
-        };
-      }
+    // Binary search for the first stop at or past t: a sweep
+    // samples the line 180 times, and a color line can carry
+    // up to 65535 stops, so a linear scan is 180 x stops.
+    let lo = 1, hi = stops.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (t <= stops[mid].offset) hi = mid;
+      else lo = mid + 1;
     }
-    return resolve(lastStop);
+    const i = lo;
+    const a = resolve(stops[i - 1]);
+    const b = resolve(stops[i]);
+    const span = stops[i].offset - stops[i - 1].offset;
+    const f = span === 0 ? 1 : (t - stops[i - 1].offset) / span;
+    // Interpolate premultiplied, as COLR renderers do.
+    const alpha = a.a + (b.a - a.a) * f;
+    const mix = (x: number, y: number) =>
+      alpha === 0 ? 0 : (x * a.a + (y * b.a - x * a.a) * f) / alpha;
+    return {
+      r: mix(a.r, b.r),
+      g: mix(a.g, b.g),
+      b: mix(a.b, b.b),
+      a: alpha,
+    };
   }
 
   // Sweep gradient as flat wedges; the caller clips to the glyph.
@@ -1232,10 +1292,24 @@ export class ColorRenderer {
     }
   }
 
-  #renderPaint(paint: Paint, stack: Set<number>, depth: number): string {
-    if (depth > 512 || ++this.#renderNodes > 200_000) {
+  // The expansion budget counts emitted work, not just paint
+  // nodes: a shared gradient re-rendered through many layers
+  // emits its stops every time (measured: one 2000-stop
+  // gradient referenced 200x = 17 MB for a single glyph), and
+  // a sweep emits 180 wedge paths. Charging stops/wedges to
+  // the same budget bounds one glyph's output.
+  #charge(nodes: number): void {
+    this.#renderNodes += nodes;
+    if (this.#renderNodes > 200_000) {
       throw new Error("COLR paint graph expansion is too large");
     }
+  }
+
+  #renderPaint(paint: Paint, stack: Set<number>, depth: number): string {
+    if (depth > 512) {
+      throw new Error("COLR paint graph expansion is too large");
+    }
+    this.#charge(1);
     this.#warnVariable(paint);
     switch (paint.kind) {
       case "layers":
@@ -1247,8 +1321,10 @@ export class ColorRenderer {
         return this.#bigRect(this.#fillAttrs(paint.paletteIndex, paint.alpha));
       case "linear":
       case "radial":
+        this.#charge(paint.stops.length);
         return this.#bigRect(this.#gradientFill(paint));
       case "sweep":
+        this.#charge(180 + paint.stops.length);
         return this.#sweepWedges(paint);
       case "glyph": {
         const d = this.#pathForGlyph(paint.glyphID);
@@ -1261,6 +1337,7 @@ export class ColorRenderer {
           }/>`;
         }
         if (inner.kind === "linear" || inner.kind === "radial") {
+          this.#charge(inner.stops.length);
           return `<path d="${d}"${this.#gradientFill(inner)}/>`;
         }
         return this.#clipGroup(d, this.#renderPaint(inner, stack, depth + 1));

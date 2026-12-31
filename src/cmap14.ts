@@ -86,6 +86,18 @@ function parseCmap14Inner(buf: Uint8Array): Map<number, Cmap14Entry> {
     throw new Error(`unexpected cmap subtable format: ${format}`);
   }
   const numVarSelectorRecords = u32(subtableOffset + 6);
+  // Total entry budget across all selectors: many selectors can
+  // point at one shared UVS table, so a few dozen KB of crafted
+  // cmap otherwise expands to millions of range/mapping objects
+  // (measured: 30 KB in, 4M ranges, ~380 MiB). Registered IVS
+  // sequences number in the tens of thousands, so 1M entries
+  // (the COLR paint node budget) is far above any real font.
+  let budget = 1_000_000;
+  const charge = (count: number) => {
+    budget -= count;
+    if (budget < 0) throw new Error("cmap format 14 is too large");
+  };
+  charge(numVarSelectorRecords);
   for (let i = 0; i < numVarSelectorRecords; i++) {
     const recordOffset = subtableOffset + 10 + i * 11;
     const varSelector = u24(recordOffset);
@@ -95,6 +107,7 @@ function parseCmap14Inner(buf: Uint8Array): Map<number, Cmap14Entry> {
     if (defaultUVSOffset !== 0) {
       const base = subtableOffset + defaultUVSOffset;
       const numRanges = u32(base);
+      charge(numRanges);
       for (let j = 0; j < numRanges; j++) {
         const o = base + 4 + j * 4;
         const start = u24(o);
@@ -105,6 +118,7 @@ function parseCmap14Inner(buf: Uint8Array): Map<number, Cmap14Entry> {
     if (nonDefaultUVSOffset !== 0) {
       const base = subtableOffset + nonDefaultUVSOffset;
       const numMappings = u32(base);
+      charge(numMappings);
       for (let j = 0; j < numMappings; j++) {
         const o = base + 4 + j * 5;
         nonDefault.set(u24(o), u16(o + 3));

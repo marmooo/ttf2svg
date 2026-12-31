@@ -5,6 +5,7 @@ import {
   font2svgFont,
   font2svgFontChunks,
   parse,
+  parseCmap14,
   parseVariation,
   toGlyphTags,
   toSVG,
@@ -1240,4 +1241,213 @@ Deno.test("COLR audit: PaintSkew x-angle sign", () => {
   const out = renderer.render(1)!;
   assert(out.includes("matrix(1 0 -0.577"), out);
   assert(out.includes('fill="currentColor"'), out);
+});
+
+// Fuzz audit (v20): crafted-table amplification and invalid
+// code points must stay bounded / degrade, not hang or leak
+// RangeErrors.
+Deno.test("fuzz audit: cmap14 shared UVS table hits entry budget", () => {
+  // 2000 variation selectors all pointing at one shared
+  // defaultUVS table of 2000 ranges: 30 KB in, 4M range
+  // objects out before the budget.
+  const n = 2000;
+  const sharedOff = 10 + n * 11;
+  const cmapLen = 12 + sharedOff + 4 + n * 4;
+  const buf = new Uint8Array(28 + cmapLen);
+  const view = new DataView(buf.buffer);
+  buf.set([0, 1, 0, 0]);
+  view.setUint16(4, 1);
+  buf.set(new TextEncoder().encode("cmap"), 12);
+  view.setUint32(20, 28);
+  view.setUint32(24, cmapLen);
+  view.setUint16(30, 1); // cmap numTables
+  view.setUint16(34, 5); // encoding 5 (platform 0 at 32)
+  view.setUint32(36, 12); // subtable offset
+  const sub = 40;
+  view.setUint16(sub, 14);
+  view.setUint32(sub + 6, n);
+  for (let i = 0; i < n; i++) {
+    const o = sub + 10 + i * 11;
+    buf[o] = 0xe0;
+    buf[o + 1] = (i >> 8) & 0xff;
+    buf[o + 2] = i & 0xff;
+    view.setUint32(o + 3, sharedOff);
+  }
+  const shared = sub + sharedOff;
+  view.setUint32(shared, n);
+  assertThrows(() => parseCmap14(buf), Error, "too large");
+});
+
+Deno.test("fuzz audit: ligature coverage ranges are not expanded", () => {
+  // 1000 coverage ranges spanning every glyph ID, one
+  // ligature set whose initial glyph is unmapped: expansion
+  // used to build a 65M-entry array before yielding nothing.
+  const font = {
+    tables: {
+      cmap: { glyphIndexMap: { "102": 1, "105": 2 } },
+      gsub: {
+        lookups: [{
+          subtables: [{
+            coverage: {
+              format: 2,
+              ranges: Array.from(
+                { length: 1000 },
+                () => ({ start: 0, end: 65535 }),
+              ),
+            },
+            ligatureSets: [[{ components: [2], ligGlyph: 3 }]],
+          }],
+        }],
+      },
+    },
+  } as unknown as Font;
+  assertEquals([...parseLigatures(font)], []);
+  // A coverage range still resolves its glyphs in order.
+  const font2 = {
+    tables: {
+      cmap: { glyphIndexMap: { "102": 5, "105": 6 } },
+      gsub: {
+        lookups: [{
+          subtables: [{
+            coverage: { format: 2, ranges: [{ start: 5, end: 6 }] },
+            ligatureSets: [
+              [{ components: [6], ligGlyph: 7 }],
+              [{ components: [5], ligGlyph: 8 }],
+            ],
+          }],
+        }],
+      },
+    },
+  } as unknown as Font;
+  assertEquals(
+    [...parseLigatures(font2)].map((lig) => [lig.name, lig.by]),
+    [["fi", 7], ["if", 8]],
+  );
+});
+
+Deno.test("fuzz audit: ligature code points past U+10FFFF are skipped", () => {
+  // cmap format 12/13 groups can claim such code points;
+  // String.fromCodePoint used to throw RangeError.
+  const font = {
+    tables: {
+      cmap: {
+        glyphIndexMap: { "102": 1, "105": 2, "1114112": 3, "4294967295": 4 },
+      },
+      gsub: {
+        lookups: [{
+          subtables: [{
+            coverage: { format: 1, glyphs: [1, 3, 4] },
+            ligatureSets: [
+              [{ components: [2], ligGlyph: 5 }],
+              [{ components: [2], ligGlyph: 6 }],
+              [{ components: [3], ligGlyph: 7 }],
+            ],
+          }],
+        }],
+      },
+    },
+  } as unknown as Font;
+  assertEquals(
+    [...parseLigatures(font)].map((lig) => lig.name),
+    ["fi"],
+  );
+});
+
+Deno.test("fuzz audit: COLR render budget charges stops and wedges", () => {
+  const stops = Array.from({ length: 2000 }, (_, i) => ({
+    offset: i / 1999,
+    paletteIndex: 0,
+    alpha: 1,
+  }));
+  const gradient: Paint = {
+    kind: "glyph",
+    glyphID: 1,
+    paint: {
+      kind: "linear",
+      extend: 0,
+      stops,
+      p0: [0, 0],
+      p1: [600, 0],
+      p2: [0, 700],
+    },
+  };
+  // 200 references x 2000 stops emitted 17 MB for one glyph
+  // while the node count stayed at ~200.
+  assertThrows(
+    () =>
+      manualRenderer({
+        kind: "layers",
+        paints: Array.from({ length: 200 }, () => gradient),
+      }).render(1),
+    Error,
+    "expansion is too large",
+  );
+  const sweep: Paint = {
+    kind: "glyph",
+    glyphID: 1,
+    paint: {
+      kind: "sweep",
+      extend: 0,
+      stops: stops.slice(0, 2),
+      center: [300, 350],
+      startAngle: 0,
+      endAngle: 360,
+    },
+  };
+  assertThrows(
+    () =>
+      manualRenderer({
+        kind: "layers",
+        paints: Array.from({ length: 2000 }, () => sweep),
+      }).render(1),
+    Error,
+    "expansion is too large",
+  );
+  // One reference still renders.
+  assert(manualRenderer(gradient).render(1)!.includes("<linearGradient"));
+});
+
+Deno.test("fuzz audit: COLR clip index keeps last-record-wins", () => {
+  const box = (x: number) => ({ xMin: x, yMin: 0, xMax: x + 10, yMax: 10 });
+  const clips = [];
+  for (let i = 0; i < 2000; i++) {
+    clips.push({ start: i, end: i + 5000, box: box(i) });
+  }
+  clips.push({ start: 100, end: 200, box: box(99999) });
+  const info = new ColrInfo(
+    1,
+    { count: 0, entries: 0, records: [], firsts: [] },
+    new Map(),
+    [],
+    new Map(),
+    clips,
+  );
+  assertEquals(info.clipBoxFor(150)?.xMin, 99999); // last wins
+  assertEquals(info.clipBoxFor(3000)?.xMin, 1999); // widest overlap
+  assertEquals(info.clipBoxFor(60000), null);
+});
+
+Deno.test("fuzz audit: referencedGlyphs cache is copy-safe", () => {
+  const paints = new Map<number, Paint>([
+    [1, { kind: "colrGlyph", glyphID: 2 }],
+    [2, {
+      kind: "glyph",
+      glyphID: 9,
+      paint: { kind: "solid", paletteIndex: 0, alpha: 1 },
+    }],
+    [3, { kind: "colrGlyph", glyphID: 2 }],
+  ]);
+  const info = new ColrInfo(
+    1,
+    { count: 0, entries: 0, records: [], firsts: [] },
+    new Map(),
+    [],
+    paints,
+    [],
+  );
+  const first = info.referencedGlyphs(1);
+  assertEquals([...first], [9]);
+  first.add(12345); // mutating the result must not poison it
+  assertEquals([...info.referencedGlyphs(1)], [9]);
+  assertEquals([...info.referencedGlyphs(3)], [9]);
 });
