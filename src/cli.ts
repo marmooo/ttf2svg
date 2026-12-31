@@ -77,6 +77,15 @@ program
   .option(
     "--remove-ivd",
     "remove IVD (variation sequence) glyphs associated with the glyphs",
+  )
+  .option(
+    "--remove-color",
+    "remove COLR color, output plain outlines",
+  )
+  .option(
+    "--palette <number>",
+    "CPAL palette index for COLR color glyphs",
+    parseNumber,
   );
 program.parse();
 

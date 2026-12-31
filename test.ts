@@ -914,3 +914,142 @@ Deno.test("fourth audit: interleaved variation generators stay put", () => {
     }),
   ]);
 });
+
+// fixtures/colr-test.ttf: synthesized with fontTools colorLib
+// (shapes are plain rectangles/triangles; OFL, see
+// fixtures/colr-test.LICENSE). COLRv1 table with COLRv0 fallback
+// records for A (red/green-alpha/foreground layers), B linear
+// gradient + solid inner, C radial gradient (reflect), D
+// multiply composite with clip box, E sweep gradient, F
+// PaintColrGlyph scaled, G plain outline, H rotated repeat
+// linear gradient, I XOR composite, J SRC_IN composite, K
+// affine PaintTransform. Two CPAL palettes (palette 1 index 0
+// is magenta instead of red). Builder angles are in degrees.
+const colrFont = Deno.readFileSync("./fixtures/colr-test.ttf");
+const colrLine = (text: string, options: Options = {}) =>
+  glyphLines(ttf2svgFont(colrFont, { text, ...options }))[0];
+
+Deno.test("COLR v0: layers with palette fills, alpha, foreground", () => {
+  const line = colrLine("A");
+  assert(line.startsWith('<glyph unicode="A" horiz-adv-x="600">'), line);
+  assert(line.endsWith("</glyph>"), line);
+  const fills = [...line.matchAll(/fill="([^"]*)"/g)].map((m) => m[1]);
+  assertEquals(fills, ["#ff0000", "#00ff00", "currentColor"]);
+  assert(line.includes('fill-opacity="0.502"'), line); // CPAL alpha 128/255
+  // Layer order is paint order.
+  assert(line.indexOf("#ff0000") < line.indexOf("#00ff00"), line);
+  // Single-glyph SVG carries the same layers, flipped as a group.
+  const svg = ttf2svg(colrFont, { text: "A" })[0]!;
+  assert(svg.includes('<g transform="translate(0 800) scale(1 -1)">'), svg);
+  assert(svg.includes('fill="#ff0000"'), svg);
+  assert(svg.includes('fill="currentColor"'), svg);
+});
+
+Deno.test("COLR v1: linear/radial gradient defs and stops", () => {
+  const b = colrLine("B");
+  assert(b.includes("<linearGradient"), b);
+  assert(b.includes('gradientUnits="userSpaceOnUse"'), b);
+  assert(b.includes('spreadMethod="pad"'), b);
+  const stops = [...b.matchAll(/<stop offset="([^"]*)" stop-color="([^"]*)"/g)]
+    .map((m) => [m[1], m[2]]);
+  assertEquals(stops, [["0", "#ff0000"], ["0.5", "#ffff00"], ["1", "#0000ff"]]);
+  assert(b.includes('stop-opacity="0.8"'), b);
+  // Inner solid layer after the gradient path.
+  assert(b.indexOf("url(#grad") < b.indexOf('fill="#00ffff"'), b);
+  assert(b.includes('fill-opacity="0.375"'), b); // 0.75 CPAL * 0.5 paint
+  const c = colrLine("C");
+  assert(c.includes("<radialGradient"), c);
+  assert(c.includes('cx="300" cy="350" r="400"'), c);
+  assert(c.includes('fx="300" fy="350" fr="50"'), c);
+  assert(c.includes('spreadMethod="reflect"'), c);
+  const h = colrLine("H");
+  assert(h.includes('spreadMethod="repeat"'), h);
+  // RotateAroundCenter 45deg about (300, 350).
+  assert(h.includes("matrix(0.707 0.707 -0.707 0.707"), h);
+});
+
+Deno.test("COLR v1: composite, clip box, colr glyph, transform", () => {
+  const d = colrLine("D");
+  assert(d.includes("<clipPath"), d);
+  assert(d.includes('<rect x="0" y="0" width="600" height="700"/>'), d);
+  assert(d.includes('style="isolation:isolate"'), d);
+  assert(d.includes('style="mix-blend-mode:multiply"'), d);
+  assert(d.includes("matrix(1 0 0 1 300 350)"), d); // PaintTranslate
+  const f = colrLine("F");
+  assert(f.includes("matrix(0.5 0 0 0.5 150 175)"), f);
+  assert(f.includes("<linearGradient"), f); // B's paint, via PaintColrGlyph
+  const k = colrLine("K");
+  assert(k.includes("matrix(1 0.5 0 1 10 20)"), k); // PaintTransform affine
+  // Porter-Duff modes are mask-based; both masks carry content.
+  const i = colrLine("I"); // XOR
+  assertEquals((i.match(/<mask /g) || []).length, 2);
+  assert(!i.includes('"></g></mask>'), i);
+  const j = colrLine("J"); // SRC_IN
+  assert(j.includes('mask-type="alpha"'), j);
+  assert(j.includes('mask="url(#mask'), j);
+});
+
+Deno.test("COLR v1: sweep gradient wedges interpolate the color line", () => {
+  const e = colrLine("E");
+  assert(e.includes("<clipPath"), e);
+  const fills = [...e.matchAll(/fill="(#[0-9a-f]{6})"/g)].map((m) => m[1]);
+  assertEquals(fills.length, 180);
+  // Start angle 0deg (+x) is red, 180deg is yellow, end blue:
+  // wedges run counter-clockwise in font coordinates.
+  assert(fills[0].startsWith("#ff"), fills[0]);
+  assert(fills[90].startsWith("#fefe"), fills[90]); // yellow at 180deg
+  assert(fills[179].endsWith("fe"), fills[179]); // blue at 360deg
+  assert(new Set(fills).size > 20, "gradient, not flat");
+});
+
+Deno.test("COLR: removeColor, palette selection, plain glyphs unchanged", () => {
+  const plain = colrLine("A", { removeColor: true });
+  assert(plain.endsWith("/>"), plain);
+  assert(!plain.includes("fill="), plain);
+  const magenta = colrLine("A", { palette: 1 });
+  assert(magenta.includes('fill="#ff00ff"'), magenta);
+  assertThrows(
+    () => ttf2svgFont(colrFont, { text: "A", palette: 2 }),
+    Error,
+    "palette 2 out of range",
+  );
+  assertThrows(
+    () => ttf2svgFont(colrFont, { text: "A", palette: -1 }),
+    Error,
+    "Invalid palette",
+  );
+  // G has no color paint: plain outline line, no fill.
+  const g = colrLine("G");
+  assert(g.endsWith("/>") && !g.includes("fill="), g);
+  // Non-color fonts gain no color markup.
+  assert(!robotoFont.includes("fill="));
+  assert(!robotoFont.includes("<linearGradient"));
+});
+
+Deno.test("COLR: font-object API without buffer falls back to v0", () => {
+  const font = parse(colrFont.slice().buffer as ArrayBuffer);
+  // No raw bytes: opentype.js tables give COLRv0 layers for A,
+  // but B (v1 only) stays a plain outline.
+  const a = glyphLines(font2svgFont(font, { text: "A" }))[0];
+  assert(a.includes('fill="#ff0000"'), a);
+  const b = glyphLines(font2svgFont(font, { text: "B" }))[0];
+  assert(b.endsWith("/>") && !b.includes("fill="), b);
+  // With the buffer, the v1 paint graph is available.
+  const b2 = glyphLines(
+    font2svgFont(font, { text: "B", buffer: colrFont }),
+  )[0];
+  assert(b2.includes("<linearGradient"), b2);
+});
+
+Deno.test("COLR: full conversion ids are unique, XML is well-formed", () => {
+  const svgFont = ttf2svgFont(colrFont);
+  const ids = [...svgFont.matchAll(/ id="([^"]*)"/g)].map((m) => m[1]);
+  assertEquals(new Set(ids).size, ids.length);
+  for (const [, ref] of svgFont.matchAll(/url\(#([^)]*)\)/g)) {
+    assert(ids.includes(ref), ref);
+  }
+  // Every glyph stays on one line.
+  for (const line of glyphLines(svgFont)) {
+    assert(line.startsWith('<glyph unicode="'), line);
+  }
+});

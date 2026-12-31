@@ -9,10 +9,14 @@ const opentype = opentypeImport as {
 import svgpath from "svgpath";
 import { parseLigatures } from "./ligature.ts";
 import { collectIvdEntries } from "./cmap14.ts";
+import { ColorRenderer, parseColr } from "./colr.ts";
+import type { ColrInfo } from "./colr.ts";
 import { compositeComponentGlyphs } from "./glyf.ts";
 import type { Font, Glyph, Options, VariationCoords } from "./types.ts";
 
 export { collectIvdEntries, parseCmap14 } from "./cmap14.ts";
+export { parseColr } from "./colr.ts";
+export type { ClipBox, ColorStop, ColrInfo, Paint, Rgba } from "./colr.ts";
 export type { Cmap14Entry, IvdEntry } from "./cmap14.ts";
 export type { Ligature } from "./ligature.ts";
 export type {
@@ -31,7 +35,15 @@ export const { parse } = opentype;
 // an unknown metrics/viewBox used to select hhea/expand, and a
 // NaN glyphHeight/translateY/width produced NaN attributes.
 function validateOptions(options: Options): void {
-  const { metrics, viewBox, glyphHeight, translateY, width, height } = options;
+  const { metrics, viewBox, glyphHeight, translateY, width, height, palette } =
+    options;
+  if (
+    palette !== undefined && (!Number.isInteger(palette) || palette < 0)
+  ) {
+    throw new Error(
+      `Invalid palette "${palette}": expected a non-negative integer`,
+    );
+  }
   if (
     metrics !== undefined && metrics !== "typo" && metrics !== "win" &&
     metrics !== "hhea"
@@ -199,6 +211,44 @@ function evictGlyph(glyph: Glyph, plan: ReleasePlan): void {
   }
 }
 
+// COLR color glyphs render in color by default. Parsing is
+// cached per font object + buffer identity; the renderer is
+// per conversion (gradient/clip ids must stay unique across
+// the whole output, and warnings de-duplicate per conversion).
+const colrCache = new WeakMap<
+  Font,
+  { buffer: Uint8Array | undefined; info: ColrInfo | null }
+>();
+
+function colrInfo(font: Font, options: Options): ColrInfo | null {
+  if (options.removeColor) return null;
+  const cached = colrCache.get(font);
+  if (cached && cached.buffer === options.buffer) return cached.info;
+  const info = parseColr(font, options.buffer);
+  colrCache.set(font, { buffer: options.buffer, info });
+  return info;
+}
+
+function colorRenderer(
+  font: Font,
+  options: Options,
+  info: ColrInfo,
+  pathForGlyph: (glyphID: number) => string,
+): ColorRenderer {
+  const warned = new Set<string>();
+  return new ColorRenderer(info, {
+    palette: options.palette,
+    unitsPerEm: font.unitsPerEm,
+    pathForGlyph,
+    variationActive: options.variation !== undefined,
+    warn: (message) => {
+      if (warned.has(message)) return;
+      warned.add(message);
+      console.warn(message);
+    },
+  });
+}
+
 // opentype.js 2.0 toPathData() flips Y by default (flipY: true,
 // base from the glyph bounding box); SVG-font glyphs and the
 // scale(1, -1) in toSVG both want raw font coordinates, so every
@@ -268,6 +318,7 @@ function glyphViewBox(
   glyph: Glyph,
   options: Options,
   expand: boolean,
+  clip?: { xMin: number; yMin: number; xMax: number; yMax: number } | null,
 ): ViewBoxRect {
   const { metrics = "typo" } = options;
   const os2 = font.tables.os2;
@@ -299,6 +350,15 @@ function glyphViewBox(
     box.maxX = Math.max(box.maxX, Math.ceil(bb.x2));
     box.minY = Math.min(box.minY, Math.floor(translateY - bb.y2));
     box.maxY = Math.max(box.maxY, Math.ceil(translateY - bb.y1));
+  }
+  if (expand && clip) {
+    // A color glyph can paint past its outline; its COLR clip
+    // box bounds the painting.
+    const translateY = options.translateY ?? asc;
+    box.minX = Math.min(box.minX, Math.floor(clip.xMin));
+    box.maxX = Math.max(box.maxX, Math.ceil(clip.xMax));
+    box.minY = Math.min(box.minY, Math.floor(translateY - clip.yMax));
+    box.maxY = Math.max(box.maxY, Math.ceil(translateY - clip.yMin));
   }
   return box;
 }
@@ -354,6 +414,40 @@ function svgHeader(
   return svg;
 }
 
+// Color rendering state for single-glyph SVGs. Layer outlines
+// are cached (bounded by the color-referenced glyph set) so
+// release eviction cannot drop an outline a later glyph or a
+// PaintGlyph still needs.
+interface ColorSingle {
+  info: ColrInfo;
+  renderer: ColorRenderer;
+  outlineCache: Map<Glyph, string>;
+}
+
+function colorSingle(
+  font: Font,
+  options: Options,
+  release: ReleasePlan | null,
+  outlineCache: Map<Glyph, string> = new Map(),
+): ColorSingle | null {
+  const info = colrInfo(font, options);
+  if (!info) return null;
+  const renderer = colorRenderer(font, options, info, (glyphID) => {
+    const glyph = font.glyphs.get(glyphID);
+    if (!glyph) return "";
+    const hit = outlineCache.get(glyph);
+    if (hit !== undefined) return hit;
+    applyVariation(font, options);
+    const d = trimPath(
+      variedGlyph(font, glyph).path.toPathData({ flipY: false }),
+    );
+    outlineCache.set(glyph, d);
+    if (release) evictGlyph(glyph, release);
+    return d;
+  });
+  return { info, renderer, outlineCache };
+}
+
 export function toSVG(
   font: Font,
   glyph: Glyph,
@@ -362,7 +456,15 @@ export function toSVG(
 ): string | undefined {
   validateOptions(options);
   applyVariation(font, options);
-  return toSVGCore(font, glyph, options, sharedBox, null);
+  return toSVGCore(
+    font,
+    glyph,
+    options,
+    sharedBox,
+    null,
+    undefined,
+    colorSingle(font, options, null),
+  );
 }
 
 function toSVGCore(
@@ -372,6 +474,7 @@ function toSVGCore(
   sharedBox: ViewBoxRect | undefined,
   release: ReleasePlan | null,
   cachedRawD?: string,
+  color?: ColorSingle | null,
 ): string | undefined {
   const glyph = variedGlyph(font, baseGlyph);
   const { metrics = "typo" } = options;
@@ -387,15 +490,34 @@ function toSVGCore(
   const translateY = options.translateY ?? asc;
   // The expand viewBox reads outline commands, so resolve the
   // box before release eviction drops them.
+  const glyphID = baseGlyph.index ?? -1;
+  const isColor = color !== null && color !== undefined &&
+    color.info.hasColor(glyphID);
   const box = sharedBox ??
     glyphViewBox(
       font,
       glyph,
       options,
       options.viewBox !== undefined && options.viewBox !== "metrics",
+      isColor ? color.info.clipBoxFor(glyphID) : null,
     );
   const rawD = cachedRawD ?? glyph.path.toPathData({ flipY: false });
+  if (isColor && !color.outlineCache.has(baseGlyph)) {
+    // PaintGlyph may reference the base glyph itself; seed the
+    // cache before eviction drops its commands.
+    color.outlineCache.set(baseGlyph, trimPath(rawD));
+  }
   if (release) evictGlyph(baseGlyph, release);
+  if (isColor) {
+    const fragment = color.renderer.render(glyphID);
+    if (fragment !== null) {
+      if (fragment === "") return undefined;
+      const body =
+        `<g transform="translate(0 ${translateY}) scale(1 -1)">${fragment}</g>`;
+      return svgHeader(font, glyph, options, box) + body + "\n</svg>";
+    }
+    // Unsupported paint: fall through to the plain outline.
+  }
   const d = trimPath(
     svgpath(rawD)
       .scale(1, -1)
@@ -516,6 +638,7 @@ function concatChunks(chunks: Iterable<string>): string {
 interface PreparedTags {
   ligatures: { unicode: string; base: Glyph }[];
   ivd: { unicode: string; target: Glyph }[];
+  color: ColrInfo | null;
   // Glyphs whose path data is needed more than once; only these
   // are cached when release eviction drops path commands.
   reuse: Set<Glyph>;
@@ -600,11 +723,35 @@ function prepareGlyphTags(
     const notdef = font.glyphs.get(0);
     if (notdef) bump(notdef);
   }
+  const color = colrInfo(font, options);
+  if (color) {
+    // Color rendering extracts layer outlines too; counting
+    // them here keeps the path-data cache (and release
+    // eviction) correct when a layer glyph is also emitted.
+    const emitted = new Set<Glyph>([
+      ...selected,
+      ...ligatures.map((entry) => entry.base),
+      ...ivd.map((entry) => entry.target),
+    ]);
+    if (!options.removeNotdef) {
+      const notdef = font.glyphs.get(0);
+      if (notdef) emitted.add(notdef);
+    }
+    for (const glyph of emitted) {
+      if (glyph.index === undefined || !color.hasColor(glyph.index)) {
+        continue;
+      }
+      for (const referencedID of color.referencedGlyphs(glyph.index)) {
+        const referenced = font.glyphs.get(referencedID);
+        if (referenced) bump(referenced);
+      }
+    }
+  }
   const reuse = new Set<Glyph>();
   for (const [glyph, count] of occurrences) {
     if (count > 1) reuse.add(glyph);
   }
-  return { ligatures, ivd, reuse };
+  return { ligatures, ivd, color, reuse };
 }
 
 // A selection that emits no <glyph> at all (only .notdef, or
@@ -667,10 +814,35 @@ function* glyphTagChunks(
   // svgttf requires unique path data, so each emitted empty
   // glyph gets a unique placeholder, across all sections.
   let placeholder = 0;
-  const line = (unicode: string, data: GlyphData): string => {
+  // Composite paints render backdrop/source more than once
+  // (body + mask), so layer outlines are cached here even when
+  // glyphData would evict them after a single use.
+  const layerOutlines = new Map<number, string>();
+  const renderer = prepared.color
+    ? colorRenderer(font, options, prepared.color, (glyphID) => {
+      const hit = layerOutlines.get(glyphID);
+      if (hit !== undefined) return hit;
+      const glyph = font.glyphs.get(glyphID);
+      const d = glyph ? glyphData(glyph).d : "";
+      layerOutlines.set(glyphID, d);
+      return d;
+    })
+    : null;
+  // A color glyph carries child paths (fills, gradients, clips)
+  // instead of a d attribute; unsupported paints fall back to d.
+  const colorFragment = (glyph: Glyph): string | null => {
+    if (!renderer || glyph.index === undefined) return null;
+    if (!prepared.color!.hasColor(glyph.index)) return null;
+    return renderer.render(glyph.index);
+  };
+  const line = (unicode: string, glyph: Glyph, data: GlyphData): string => {
     const advAttr = data.adv === font.unitsPerEm
       ? ""
       : ` horiz-adv-x="${data.adv}"`;
+    const fragment = colorFragment(glyph);
+    if (fragment !== null) {
+      return `<glyph unicode="${unicode}"${advAttr}>${fragment}</glyph>\n`;
+    }
     const d = data.d === EMPTY_PATH ? `M0 ${placeholder++}Z` : data.d;
     const dAttr = d ? ` d="${d}"` : "";
     return `<glyph unicode="${unicode}"${advAttr}${dAttr}/>\n`;
@@ -701,20 +873,20 @@ function* glyphTagChunks(
     const data = glyphData(glyph);
     for (const unicode of unicodes) {
       seen.add(unicode);
-      push(line(unicode, data));
+      push(line(unicode, glyph, data));
     }
     if (size >= CHUNK_SIZE) yield* flush();
   }
   for (const { unicode, base } of prepared.ligatures) {
     if (seen.has(unicode)) continue;
     seen.add(unicode);
-    push(line(unicode, glyphData(base)));
+    push(line(unicode, base, glyphData(base)));
     if (size >= CHUNK_SIZE) yield* flush();
   }
   for (const { unicode, target } of prepared.ivd) {
     if (seen.has(unicode)) continue;
     seen.add(unicode);
-    push(line(unicode, glyphData(target)));
+    push(line(unicode, target, glyphData(target)));
     if (size >= CHUNK_SIZE) yield* flush();
   }
   if (!options.removeNotdef) {
@@ -723,9 +895,14 @@ function* glyphTagChunks(
     const advAttr = data.adv === font.unitsPerEm
       ? ""
       : ` horiz-adv-x="${data.adv}"`;
-    const d = data.d === EMPTY_PATH ? `M0 ${placeholder++}Z` : data.d;
-    const dAttr = d ? ` d="${d}"` : "";
-    push(`<missing-glyph${advAttr}${dAttr}/>`);
+    const fragment = colorFragment(notdef);
+    if (fragment !== null) {
+      push(`<missing-glyph${advAttr}>${fragment}</missing-glyph>`);
+    } else {
+      const d = data.d === EMPTY_PATH ? `M0 ${placeholder++}Z` : data.d;
+      const dAttr = d ? ` d="${d}"` : "";
+      push(`<missing-glyph${advAttr}${dAttr}/>`);
+    }
   }
   yield* flush();
 }
@@ -908,6 +1085,10 @@ function* svgChunks(
   }
   const svgCache = new Map<Glyph, string | undefined>();
   const rawDCache = new Map<Glyph, string>();
+  // The outline cache doubles as the color layer cache: layer
+  // outlines extracted (and evicted) during one glyph's color
+  // rendering stay available when that glyph is emitted itself.
+  const color = colorSingle(font, options, release, rawDCache);
   if (options.viewBox === "uniform") {
     // One box for all: union of every glyph's expanded box. The
     // pre-pass loads every outline; with release, path data is
@@ -915,7 +1096,11 @@ function* svgChunks(
     for (const glyph of glyphs) {
       applyVariation(font, options);
       const varied = variedGlyph(font, glyph);
-      const box = glyphViewBox(font, varied, options, true);
+      const clip = color && glyph.index !== undefined &&
+          color.info.hasColor(glyph.index)
+        ? color.info.clipBoxFor(glyph.index)
+        : null;
+      const box = glyphViewBox(font, varied, options, true, clip);
       if (release && !rawDCache.has(glyph)) {
         rawDCache.set(glyph, varied.path.toPathData({ flipY: false }));
         evictGlyph(glyph, release);
@@ -943,6 +1128,7 @@ function* svgChunks(
       sharedBox,
       release,
       rawDCache.get(glyph),
+      color,
     );
     if (release && (counts.get(glyph) ?? 0) > 1) svgCache.set(glyph, svg);
     yield svg;
@@ -1025,12 +1211,22 @@ function parseFont(uint8array: Uint8Array): Font {
       "WOFF2 is not supported; decompress it to TTF/OTF/WOFF first",
     );
   }
+  // opentype.js warns that only COLRv0 is supported; ttf2svg
+  // parses the COLRv1 paint graph itself (src/colr.ts), so that
+  // one warning would be misleading. Other warnings pass through.
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => {
+    if (String(args[0]).startsWith("Only COLRv0 is currently")) return;
+    originalWarn(...args);
+  };
   try {
     return parse(toArrayBuffer(uint8array));
   } catch (error) {
     throw new Error(
       `Failed to parse font: ${error instanceof Error ? error.message : error}`,
     );
+  } finally {
+    console.warn = originalWarn;
   }
 }
 
@@ -1043,12 +1239,15 @@ export function ttf2svgChunks(
   options: Options = {},
 ): Generator<string | undefined> {
   const font = parseFont(uint8array);
-  const glyphs = selectGlyphs(font, options);
-  applyVariation(font, options);
+  // buffer carries the raw bytes for COLRv1 paint graph parsing;
+  // direct font-object callers can pass it the same way.
+  const withBuffer = { ...options, buffer: uint8array };
+  const glyphs = selectGlyphs(font, withBuffer);
+  applyVariation(font, withBuffer);
   return svgChunks(
     font,
     glyphs,
-    options,
+    withBuffer,
     releasePlan(uint8array, options, glyphs.length),
   );
 }

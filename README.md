@@ -56,6 +56,16 @@ for (const svg of ttf2svgChunks(font, { text: "abcdef" })) {
 // Variable fonts: { variation: { wght: 700 } } selects an instance
 // (unspecified axes use their defaults, values clamp to the axis
 // range, unknown axes throw).
+// COLR color glyphs render in color by default: COLRv0 layers
+// and the COLRv1 paint graph (solid/linear/radial/sweep
+// gradients, transforms, composite modes, clip boxes) become
+// SVG paths, gradient defs and clips. { removeColor: true }
+// emits plain outlines; { palette: 1 } selects a CPAL palette.
+// The v1 paint graph is read from the raw font bytes, so the
+// font-object APIs need { buffer } for it (without it, only
+// COLRv0 layers are available; WOFF likewise). Variable paints
+// render at their default values. Unsupported paints or
+// composite modes warn and degrade to the outline / src-over.
 ```
 
 ## CLI
@@ -89,6 +99,8 @@ Options:
   --remove-ligatures       remove ligatures associated with the glyphs
   --variation <string>     variation instance for variable fonts, e.g. wght=700,opsz=14
   --remove-ivd             remove IVD (variation sequence) glyphs associated with the glyphs
+  --remove-color           remove COLR color, output plain outlines
+  --palette <number>       CPAL palette index for COLR color glyphs
   -h, --help               display help for command
 ```
 
@@ -103,6 +115,8 @@ ttf2svg font.woff --code 0x61,98 > font.html
 ttf2svg font.woff --name alarm,box --font > font.svg
 ttf2svg font.woff --ligature home,menu --font > font.svg
 ttf2svg variable.ttf --font --variation wght=700 > bold.svg
+ttf2svg emoji.ttf --font > emoji.svg
+ttf2svg emoji.ttf --text 😀 --palette 1 > emoji.html
 ```
 
 ## License

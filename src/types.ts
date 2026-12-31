@@ -82,12 +82,34 @@ export interface GsubSubtable {
   ligatureSets?: LigatureEntry[][];
 }
 
+// opentype.js 2.0 parses COLRv0 records and CPAL only; the
+// COLRv1 paint graph is read from raw bytes in colr.ts.
+export interface ColrTable {
+  version: number;
+  baseGlyphRecords: {
+    glyphID: number;
+    firstLayerIndex: number;
+    numLayers: number;
+  }[];
+  layerRecords: { glyphID: number; paletteIndex: number }[];
+}
+
+export interface CpalTable {
+  version: number;
+  numPaletteEntries: number;
+  // BGRA packed into a uint32 (blue in the top byte).
+  colorRecords: number[];
+  colorRecordIndices: number[];
+}
+
 export interface FontTables {
   os2?: Os2Table;
   hhea?: { lineGap?: number };
   fvar?: { axes: VariationAxis[] };
   cmap: { glyphIndexMap: Record<string, number> };
   gsub?: { lookups: { subtables: GsubSubtable[] }[] };
+  colr?: ColrTable;
+  cpal?: CpalTable;
 }
 
 export interface GlyphSet {
@@ -142,8 +164,16 @@ export interface Options {
   removeNotdef?: boolean;
   removeLigatures?: boolean;
   removeIvd?: boolean;
+  // COLR color glyphs render in color by default (COLRv0 layers
+  // and the COLRv1 paint graph); removeColor emits the plain
+  // outline instead. palette selects the CPAL palette (default
+  // 0); an out-of-range palette throws for color fonts.
+  removeColor?: boolean;
+  palette?: number;
   variation?: VariationCoords | string;
-  // Raw font bytes for cmap format 14 (IVD) parsing; set by
-  // ttf2svgFont, direct font2svgFont callers can pass it too.
+  // Raw font bytes for cmap format 14 (IVD) and COLRv1 paint
+  // graph parsing; set by the ttf2svg* APIs, direct font-object
+  // callers can pass it too. Without it only COLRv0 layers are
+  // available.
   buffer?: Uint8Array;
 }
