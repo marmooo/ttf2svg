@@ -47,7 +47,10 @@ function svgHeader(font, glyph, options = {}) {
   let nameAttr = "";
   if (typeof glyph.unicode === "number") {
     unicodeAttr = `data-unicode="${unicodeAttrValue(glyph.unicode)}"`;
-    nameAttr = glyph.name ? `name="${escapeAttr(glyph.name)}"` : "";
+    // CFF/CID fonts give glyph.name as a number (the CID), not a name.
+    nameAttr = typeof glyph.name === "string" && glyph.name
+      ? `name="${escapeAttr(glyph.name)}"`
+      : "";
   } else {
     unicodeAttr = "";
     nameAttr = `name=".notdef"`;
