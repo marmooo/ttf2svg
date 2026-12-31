@@ -1,5 +1,5 @@
 import { Command, Option } from "commander";
-import { ttf2svg, ttf2svgFont } from "./mod.js";
+import { parseVariation, ttf2svg, ttf2svgFont } from "./mod.js";
 
 const program = new Command();
 program
@@ -42,6 +42,11 @@ program
   .option(
     "--remove-ligatures",
     "remove ligatures associated with the glyphs",
+  )
+  .option(
+    "--variation <string>",
+    "variation instance for variable fonts, e.g. wght=700,opsz=14",
+    parseVariation,
   )
   .option(
     "--remove-ivd",

@@ -1,7 +1,9 @@
 import {
   collectIvdEntries,
   filterGlyphs,
+  font2svgFont,
   parse,
+  parseVariation,
   toGlyphTags,
   ttf2svg,
   ttf2svgFont,
@@ -425,4 +427,68 @@ Deno.test("IVD: removeIvd and filtered bases", () => {
   assertEquals(onlyA, ["a", "a\u{E0100}"]);
   // Fonts without format 14 are unaffected.
   assertEquals(collectIvdEntries(roboto).length, 0);
+});
+
+// test/vf-test.ttf: Roboto variable font (wght 100-900 default 400,
+// wdth 75-100 default 100; OFL, test/vf-test.LICENSE) subset to
+// space/A/R/a/g with fontTools:
+//   pyftsubset Roboto[wdth,wght].ttf --unicodes=U+0020,U+0041,U+0052,U+0061,U+0067
+//     --layout-features='' --no-hinting
+const vf = Deno.readFileSync("./test/vf-test.ttf");
+
+Deno.test("variation: wght instance changes path and advance", () => {
+  const line = (options) =>
+    glyphLines(ttf2svgFont(vf, { text: "a", ...options }))[0];
+  const regular = line({ variation: { wght: 400 } });
+  const bold = line({ variation: { wght: 700 } });
+  const d = (text) => text.match(/ d="([^"]*)"/)[1];
+  const adv = (text) => Number(text.match(/horiz-adv-x="(\d+)"/)[1]);
+  assert(d(bold) !== d(regular), bold);
+  assert(adv(bold) !== adv(regular), `${adv(bold)} vs ${adv(regular)}`);
+  // Single-glyph SVG: outline and viewBox width follow the instance.
+  const svg400 = ttf2svg(vf, { text: "a", variation: { wght: 400 } })[0];
+  const svg700 = ttf2svg(vf, { text: "a", variation: { wght: 700 } })[0];
+  assert(svg400 !== svg700);
+  assert(svg700.includes(`viewBox="0 0 ${adv(bold)} `), svg700);
+});
+
+Deno.test("variation: default unchanged, axes reset, values clamp", () => {
+  const plain = ttf2svgFont(vf, { text: "a" });
+  assertEquals(ttf2svgFont(vf, { text: "a", variation: { wght: 400 } }), plain);
+  // Out-of-range clamps to the axis maximum instead of extrapolating.
+  assertEquals(
+    ttf2svgFont(vf, { text: "a", variation: { wght: 2000 } }),
+    ttf2svgFont(vf, { text: "a", variation: { wght: 900 } }),
+  );
+  // On a reused font object, unspecified axes reset to defaults:
+  // wdth-only after wght=700 must not keep the bold weight.
+  const font = parse(vf.slice().buffer);
+  font2svgFont(font, { text: "a", variation: { wght: 700 } });
+  assertEquals(
+    font2svgFont(font, { text: "a", variation: { wdth: 75 } }),
+    ttf2svgFont(vf, { text: "a", variation: { wdth: 75 } }),
+  );
+  // wdth narrows the advance.
+  const adv = (options) =>
+    Number(
+      glyphLines(ttf2svgFont(vf, { text: "a", ...options }))[0]
+        .match(/horiz-adv-x="(\d+)"/)[1],
+    );
+  assert(adv({ variation: { wdth: 75 } }) < adv({}), "wdth advance");
+});
+
+Deno.test("variation: unknown axis and non-variable font throw", () => {
+  assertThrows(
+    () => ttf2svgFont(vf, { variation: { xxxx: 1 } }),
+    Error,
+    'Unknown variation axis "xxxx"',
+  );
+  assertThrows(
+    () => ttf2svgFont(roboto, { variation: { wght: 700 } }),
+    Error,
+    "requires a variable font",
+  );
+  assertEquals(parseVariation("wght=700, opsz=14"), { wght: 700, opsz: 14 });
+  assertThrows(() => parseVariation("wght"), Error, "Invalid variation");
+  assertThrows(() => parseVariation("wght=bold"), Error, "Invalid variation");
 });

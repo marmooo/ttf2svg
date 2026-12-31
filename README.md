@@ -29,6 +29,9 @@ ttf2svgFont(font);
 ttf2svgFont(font, { codeFile: "codepoints.lst" });
 // IVD variation sequences (cmap format 14) are included by default;
 // pass { removeIvd: true } to omit them.
+// Variable fonts: { variation: { wght: 700 } } selects an instance
+// (unspecified axes use their defaults, values clamp to the axis
+// range, unknown axes throw).
 ```
 
 ## CLI
@@ -59,6 +62,7 @@ Options:
   --translate-y <number>   Glyph translateY when outputting as SVG
   --remove-notdef          remove .notdef
   --remove-ligatures       remove ligatures associated with the glyphs
+  --variation <string>     variation instance for variable fonts, e.g. wght=700,opsz=14
   --remove-ivd             remove IVD (variation sequence) glyphs associated with the glyphs
   -h, --help               display help for command
 ```
@@ -73,6 +77,7 @@ ttf2svg font.otf --text-file characters.lst --font > font.svg
 ttf2svg font.woff2 --code 0x61,98 > font.html
 ttf2svg font.woff2 --name alarm,box --font > font.svg
 ttf2svg font.woff2 --ligature home,menu --font > font.svg
+ttf2svg variable.ttf --font --variation wght=700 > bold.svg
 ```
 
 ## License
