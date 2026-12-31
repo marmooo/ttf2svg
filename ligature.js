@@ -4,12 +4,16 @@ function* parseCoverageFormat1(subtable, reverseGlyphIndexMap) {
     for (const ligature of subtable.ligatureSets[i]) {
       const initialIndex = subtable.coverage.glyphs[i];
       const coverage1 = reverseGlyphIndexMap[initialIndex];
+      if (coverage1 === undefined) continue;
+      if (ligature.components.some((c) => !(c in reverseGlyphIndexMap))) {
+        continue;
+      }
       const components = ligature.components.map((component) => {
         const codePoint = reverseGlyphIndexMap[component];
-        return String.fromCharCode(codePoint);
+        return String.fromCodePoint(codePoint);
       });
       const sub = [initialIndex, ...ligature.components];
-      const name = String.fromCharCode(coverage1) + components.join("");
+      const name = String.fromCodePoint(coverage1) + components.join("");
       yield { name, sub, by: ligature.ligGlyph };
     }
   }
@@ -27,10 +31,14 @@ function* parseCoverageFormat2(subtable, reverseGlyphIndexMap) {
     for (const ligature of subtable.ligatureSets[i]) {
       const components = ligature.components.map((component) => {
         const codePoint = reverseGlyphIndexMap[component];
-        return String.fromCharCode(codePoint);
+        return String.fromCodePoint(codePoint);
       });
       const coverage = reverseGlyphIndexMap[coverage2[i]];
-      const name = String.fromCharCode(coverage) + components.join("");
+      if (coverage === undefined) continue;
+      if (ligature.components.some((c) => !(c in reverseGlyphIndexMap))) {
+        continue;
+      }
+      const name = String.fromCodePoint(coverage) + components.join("");
       const sub = [coverage2[i], ...ligature.components];
       yield { name, sub, by: ligature.ligGlyph };
     }
