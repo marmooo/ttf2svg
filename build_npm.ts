@@ -38,5 +38,10 @@ await build({
     Deno.copyFileSync("README.md", "npm/README.md");
     copySync("test", "npm/esm/test");
     copySync("test", "npm/script/test");
+    Deno.writeTextFileSync(
+      "npm/.npmignore",
+      "/esm/test/\n/script/test/\n/esm/_dnt.test_shims.*\n/script/_dnt.test_shims.*\n/esm/test.*\n/script/test.*\n",
+      { append: true },
+    );
   },
 });
