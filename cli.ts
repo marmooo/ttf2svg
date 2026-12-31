@@ -37,8 +37,16 @@ program
       .choices(["typo", "win", "hhea"])
       .default("typo"),
   )
-  .option("--glyph-height <number>", "Glyph height when outputting as SVG")
-  .option("--translate-y <number>", "Glyph translateY when outputting as SVG")
+  .option(
+    "--glyph-height <number>",
+    "Glyph height when outputting as SVG",
+    Number,
+  )
+  .option(
+    "--translate-y <number>",
+    "Glyph translateY when outputting as SVG",
+    Number,
+  )
   .option("--remove-notdef", "remove .notdef")
   .option(
     "--remove-ligatures",
@@ -58,24 +66,35 @@ program.parse();
 const fontPath = program.args[0];
 const options = program.opts() as Options & { font?: boolean };
 
-const font = Deno.readFileSync(fontPath);
-if (options.font) {
-  const result = ttf2svgFont(font, options);
-  console.log(result);
-} else {
-  const svgs = ttf2svg(font, options);
-  if (svgs.length == 1) {
-    console.log(svgs[0]);
+let font: Uint8Array;
+try {
+  font = Deno.readFileSync(fontPath);
+} catch (error) {
+  console.error(error instanceof Error ? error.message : error);
+  Deno.exit(1);
+}
+try {
+  if (options.font) {
+    const result = ttf2svgFont(font, options);
+    console.log(result);
   } else {
-    const html = `<!doctype html>
+    const svgs = ttf2svg(font, options);
+    if (svgs.length == 1) {
+      console.log(svgs[0] ?? "");
+    } else {
+      const html = `<!doctype html>
 <html lang="en">
 <head>
   <title>SVG</title>
 </head>
 <body>
-${svgs.join("\n")}
+${svgs.filter((svg) => svg !== undefined).join("\n")}
 </body>
 </html>`;
-    console.log(html);
+      console.log(html);
+    }
   }
+} catch (error) {
+  console.error(error instanceof Error ? error.message : error);
+  Deno.exit(1);
 }
