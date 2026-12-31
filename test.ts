@@ -499,3 +499,17 @@ Deno.test("variation: unknown axis and non-variable font throw", () => {
   assertThrows(() => parseVariation("wght"), Error, "Invalid variation");
   assertThrows(() => parseVariation("wght=bold"), Error, "Invalid variation");
 });
+
+Deno.test("ttf2svgFont: glyph path data is y-up font coordinates", () => {
+  // opentype.js 2.0 toPathData() defaults to flipY: true (base
+  // from the glyph bbox), which would emit upside-down glyphs;
+  // SVG-font coordinates are y-up like the source font.
+  const svg = ttf2svgFont(roboto, { text: "A", removeLigatures: true });
+  const d = svg.match(/<glyph unicode="A"[^>]* d="([^"]*)"/)?.[1] ?? "";
+  const ys = [...d.matchAll(/[MLQ][-\d.]+[ ,]([-\d.]+)/g)]
+    .map((m) => Number(m[1]));
+  // Roboto cap height is ~1456 of 2048 upem; flipped data would
+  // put the apex near 0 and the baseline near 1456.
+  assert(Math.max(...ys) > 1400, d);
+  assert(Math.min(...ys) >= 0, d);
+});

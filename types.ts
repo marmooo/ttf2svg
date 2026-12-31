@@ -4,7 +4,7 @@
 // the types are declared locally instead of depending on it.
 
 export interface GlyphPath {
-  toPathData(): string;
+  toPathData(options?: { flipY?: boolean }): string;
 }
 
 export interface Glyph {
