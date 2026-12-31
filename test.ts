@@ -137,8 +137,9 @@ const glyphLines = (svgFont: string) =>
 
 Deno.test("ttf2svgFont: glyph count matches cmap, order and duplicates kept", () => {
   const font = parse(roboto.buffer as ArrayBuffer);
+  // cmap entries, counting alias code points sharing one glyph.
   const unicodeCount = Object.values(font.glyphs.glyphs)
-    .filter((glyph: Glyph) => glyph.unicode).length;
+    .reduce((sum, glyph: Glyph) => sum + (glyph.unicodes?.length ?? 0), 0);
   const lines = glyphLines(
     ttf2svgFont(roboto, { removeLigatures: true }),
   );
@@ -512,4 +513,22 @@ Deno.test("ttf2svgFont: glyph path data is y-up font coordinates", () => {
   // put the apex near 0 and the baseline near 1456.
   assert(Math.max(...ys) > 1400, d);
   assert(Math.min(...ys) >= 0, d);
+});
+
+Deno.test("ttf2svgFont: alias code points sharing a glyph are emitted", () => {
+  // Roboto maps U+0394/U+2206 (Delta/increment) and U+03A9/U+2126
+  // (Omega/ohm) to single glyphs; emitting glyph.unicode alone
+  // dropped the second of each pair. U+0000 is also mapped.
+  const svg = ttf2svgFont(roboto, { removeLigatures: true });
+  for (const ch of ["\u{394}", "\u{2206}", "\u{3A9}", "\u{2126}", "\u{0}"]) {
+    assert(
+      svg.includes(`<glyph unicode="${ch}"`),
+      `missing U+${ch.codePointAt(0)!.toString(16)}`,
+    );
+  }
+  // Alias pairs carry identical path data.
+  const dOf = (ch: string) =>
+    svg.match(new RegExp(`<glyph unicode="${ch}"[^>]* d="([^"]*)"`))?.[1];
+  assertEquals(dOf("\u{2206}"), dOf("\u{394}"));
+  assertEquals(dOf("\u{2126}"), dOf("\u{3A9}"));
 });

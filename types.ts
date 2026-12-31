@@ -9,6 +9,10 @@ export interface GlyphPath {
 
 export interface Glyph {
   unicode?: number;
+  // All code points mapped to this glyph (unicode is the first).
+  // Emitting only `unicode` silently drops the rest: Source Han
+  // maps U+0020 and U+00A0 to one glyph, Roboto U+0394/U+2206.
+  unicodes?: number[];
   // CFF/CID fonts give a number (the CID), not a name.
   name?: string | number;
   advanceWidth: number;
