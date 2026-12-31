@@ -12,8 +12,8 @@ import type { Font, Glyph, Options } from "./mod.ts";
 import { parseLigatures } from "./ligature.ts";
 import { assert, assertEquals, assertThrows } from "@std/assert";
 
-const roboto = Deno.readFileSync("./test/Roboto-Regular.ttf");
-const materialIcons = Deno.readFileSync("./test/material-icons.ttf");
+const roboto = Deno.readFileSync("./fixtures/Roboto-Regular.ttf");
+const materialIcons = Deno.readFileSync("./fixtures/material-icons.ttf");
 const homeSvg = ttf2svg(materialIcons, { name: "home" });
 const homeFont = ttf2svgFont(materialIcons, { name: "home" });
 
@@ -340,7 +340,7 @@ Deno.test("errors: no glyphs and invalid font bytes throw", () => {
 });
 
 // CFF (OTTO/CID) fixture: subset of Source Han Sans Regular 2.005
-// (Adobe, SIL OFL 1.1; see test/cff-test.LICENSE) to U+0020, U+0041,
+// (Adobe, SIL OFL 1.1; see fixtures/cff-test.LICENSE) to U+0020, U+0041,
 // U+3042, U+6F22 with fontTools, renamed to "CFF Test" because
 // 'Source' is a Reserved Font Name. Regenerate:
 //   python3 -m fontTools.subset SourceHanSans-Regular.otf \
@@ -350,7 +350,7 @@ Deno.test("errors: no glyphs and invalid font bytes throw", () => {
 // FamilyName. CFF glyph names are CIDs (numbers), which once broke
 // svg2index via glyph-name="gid..."-style output and crashed the
 // single-glyph SVG path.
-const cff = Deno.readFileSync("./test/cff-test.otf");
+const cff = Deno.readFileSync("./fixtures/cff-test.otf");
 
 Deno.test("CFF: glyph-name absent, unicode first, advance omission", () => {
   const svgFont = ttf2svgFont(cff, { removeLigatures: true });
@@ -393,11 +393,11 @@ Deno.test("CFF: names, copyright, single-glyph SVG", () => {
   assert(svg.includes("© 2014-2025 Adobe"), svg);
 });
 
-// test/ivd-test.ttf: Roboto-Regular subset to space/A/a/b/c (OFL,
-// test/ivd-test.LICENSE) with a synthetic cmap format 14 added via
+// fixtures/ivd-test.ttf: Roboto-Regular subset to space/A/a/b/c (OFL,
+// fixtures/ivd-test.LICENSE) with a synthetic cmap format 14 added via
 // fontTools: a+U+E0100 -> b, U+1F600+U+E0100 -> a (base has no cmap
 // glyph of its own), A+U+FE00 -> a, c+U+FE00 default (no glyph).
-const ivdFont = Deno.readFileSync("./test/ivd-test.ttf");
+const ivdFont = Deno.readFileSync("./fixtures/ivd-test.ttf");
 
 Deno.test("IVD: sequence glyphs emitted, count matches cmap14", () => {
   const entries = collectIvdEntries(ivdFont);
@@ -436,12 +436,12 @@ Deno.test("IVD: removeIvd and filtered bases", () => {
   assertEquals(collectIvdEntries(roboto).length, 0);
 });
 
-// test/vf-test.ttf: Roboto variable font (wght 100-900 default 400,
-// wdth 75-100 default 100; OFL, test/vf-test.LICENSE) subset to
+// fixtures/vf-test.ttf: Roboto variable font (wght 100-900 default 400,
+// wdth 75-100 default 100; OFL, fixtures/vf-test.LICENSE) subset to
 // space/A/R/a/g with fontTools:
 //   pyftsubset Roboto[wdth,wght].ttf --unicodes=U+0020,U+0041,U+0052,U+0061,U+0067
 //     --layout-features='' --no-hinting
-const vf = Deno.readFileSync("./test/vf-test.ttf");
+const vf = Deno.readFileSync("./fixtures/vf-test.ttf");
 
 Deno.test("variation: wght instance changes path and advance", () => {
   const line = (options: Options) =>
