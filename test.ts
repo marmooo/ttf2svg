@@ -63,7 +63,7 @@ Deno.test("ttf2svgFont: text check", () => {
 Deno.test("ttf2svgFont: code 10 check", () => {
   const glyph = ttf2svgFont(materialIcons, { code: "59530" });
   const glyphCount = (glyph.match(/<glyph/g) || []).length;
-  assert(glyphCount === 1);
+  assert(glyphCount === 2); // PUA glyph + "home" ligature
   assert(glyph === homeFont);
   const glyphs = ttf2svgFont(materialIcons);
   const glyphsCount = (glyphs.match(/glyph/g) || []).length;
@@ -72,7 +72,7 @@ Deno.test("ttf2svgFont: code 10 check", () => {
 Deno.test("ttf2svgFont: code 16 check", () => {
   const glyph = ttf2svgFont(materialIcons, { code: "0xe88a" });
   const glyphCount = (glyph.match(/<glyph/g) || []).length;
-  assert(glyphCount === 1);
+  assert(glyphCount === 2);
   assert(glyph === homeFont);
   const glyphs = ttf2svgFont(materialIcons);
   const glyphsCount = (glyphs.match(/glyph/g) || []).length;
@@ -81,7 +81,7 @@ Deno.test("ttf2svgFont: code 16 check", () => {
 Deno.test("ttf2svgFont: name check", () => {
   const glyph = ttf2svgFont(materialIcons, { name: "home" });
   const glyphCount = (glyph.match(/<glyph/g) || []).length;
-  assert(glyphCount === 1);
+  assert(glyphCount === 2);
   assert(glyph === homeFont);
   const glyphs = ttf2svgFont(materialIcons);
   const glyphsCount = (glyphs.match(/glyph/g) || []).length;
@@ -90,7 +90,7 @@ Deno.test("ttf2svgFont: name check", () => {
 Deno.test("ttf2svgFont: ligature check", () => {
   const glyph = ttf2svgFont(materialIcons, { ligature: "home" });
   const glyphCount = (glyph.match(/<glyph/g) || []).length;
-  assert(glyphCount === 1);
+  assert(glyphCount === 2);
   assert(glyph === homeFont);
   const glyphs = ttf2svgFont(materialIcons);
   const glyphsCount = (glyphs.match(/glyph/g) || []).length;
@@ -143,7 +143,7 @@ Deno.test("ttf2svgFont: glyph count matches cmap, order and duplicates kept", ()
   const lines = glyphLines(
     ttf2svgFont(roboto, { removeLigatures: true }),
   );
-  assertEquals(lines.length, unicodeCount);
+  assertEquals(lines.length, unicodeCount - 2); // U+0000/U+0002 not XML-representable
   const ba = glyphLines(
     ttf2svgFont(roboto, { text: "ba", removeLigatures: true }),
   );
@@ -152,7 +152,7 @@ Deno.test("ttf2svgFont: glyph count matches cmap, order and duplicates kept", ()
   assertEquals(
     glyphLines(ttf2svgFont(roboto, { text: "aa", removeLigatures: true }))
       .length,
-    2,
+    1, // duplicate unicode values are emitted once
   );
 });
 
@@ -518,9 +518,14 @@ Deno.test("ttf2svgFont: glyph path data is y-up font coordinates", () => {
 Deno.test("ttf2svgFont: alias code points sharing a glyph are emitted", () => {
   // Roboto maps U+0394/U+2206 (Delta/increment) and U+03A9/U+2126
   // (Omega/ohm) to single glyphs; emitting glyph.unicode alone
-  // dropped the second of each pair. U+0000 is also mapped.
+  // dropped the second of each pair. U+0000/U+0002 are also
+  // mapped but cannot appear in XML 1.0, so they are omitted;
+  // U+000D round-trips as a character reference.
   const svg = ttf2svgFont(roboto, { removeLigatures: true });
-  for (const ch of ["\u{394}", "\u{2206}", "\u{3A9}", "\u{2126}", "\u{0}"]) {
+  assert(!svg.includes("\u{0}"));
+  assert(!svg.includes("\u{2}"));
+  assert(svg.includes('<glyph unicode="&#13;"'));
+  for (const ch of ["\u{394}", "\u{2206}", "\u{3A9}", "\u{2126}"]) {
     assert(
       svg.includes(`<glyph unicode="${ch}"`),
       `missing U+${ch.codePointAt(0)!.toString(16)}`,
@@ -531,4 +536,57 @@ Deno.test("ttf2svgFont: alias code points sharing a glyph are emitted", () => {
     svg.match(new RegExp(`<glyph unicode="${ch}"[^>]* d="([^"]*)"`))?.[1];
   assertEquals(dOf("\u{2206}"), dOf("\u{394}"));
   assertEquals(dOf("\u{2126}"), dOf("\u{3A9}"));
+});
+
+Deno.test("second audit: empty/blank selectors do not convert everything", () => {
+  assertThrows(() => ttf2svgFont(roboto, { text: "" }), Error, "No glyphs");
+  assertThrows(() => ttf2svg(roboto, { code: "" }), Error, "No glyphs");
+  assertThrows(
+    () => ttf2svgFont(roboto, { name: "nosuch" }),
+    Error,
+    "No glyphs",
+  );
+  // Blank code entries are skipped, not U+0000.
+  const svg = ttf2svgFont(roboto, { code: "65,,66", removeLigatures: true });
+  assertEquals(glyphLines(svg).length, 2);
+  assertThrows(
+    () => ttf2svgFont(roboto, { code: "65,abc" }),
+    Error,
+    'Invalid code point: "abc"',
+  );
+});
+
+Deno.test("second audit: filtered ligatures are not bogus", () => {
+  const svg = ttf2svgFont(roboto, { text: "a".repeat(700) });
+  assertEquals(glyphLines(svg).length, 1);
+  const home = ttf2svgFont(materialIcons, { ligature: "home" });
+  assert(home.includes('<glyph unicode="home"'));
+});
+
+Deno.test("second audit: glyphHeight, size attr escaping, font-mode size", () => {
+  const svg = ttf2svg(roboto, { text: "a", glyphHeight: 500 })[0]!;
+  assert(/viewBox="0 0 \d+ 500"/.test(svg), svg.slice(0, 200));
+  const evil = ttf2svg(roboto, { text: "a", width: '100" onload="x' })[0]!;
+  assert(evil.includes('width="100&quot; onload=&quot;x"'));
+  const font = ttf2svgFont(roboto, { text: "a", width: 100, height: 200 });
+  assert(
+    font.includes(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="200">',
+    ),
+  );
+});
+
+Deno.test("second audit: parse errors are friendly", () => {
+  assertThrows(() => ttf2svgFont(new Uint8Array(0)), Error, "Empty font");
+  const ttcf = new Uint8Array(16);
+  ttcf.set([0x74, 0x74, 0x63, 0x66]);
+  assertThrows(() => ttf2svgFont(ttcf), Error, "TTC");
+  const wof2 = new Uint8Array(16);
+  wof2.set([0x77, 0x4f, 0x46, 0x32]);
+  assertThrows(() => ttf2svgFont(wof2), Error, "WOFF2");
+  assertThrows(
+    () => ttf2svgFont(new TextEncoder().encode("hello world, not a font")),
+    Error,
+    "Failed to parse font",
+  );
 });
