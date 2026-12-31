@@ -4,6 +4,14 @@ import { parseLigatures } from "./ligature.js";
 
 export const { parse } = opentype;
 
+// opentype.js emits fixed decimals ("728.50"); trailing zeros are
+// pure weight in a glyph-per-line SVG font.
+function trimPath(d) {
+  return d
+    .replace(/(\.\d*?)0+(?=[^\d]|$)/g, "$1")
+    .replace(/\.(?=[^\d]|$)/g, "");
+}
+
 function svgHeader(font, glyph, options = {}) {
   const {
     width = null,
@@ -40,14 +48,13 @@ function svgHeader(font, glyph, options = {}) {
   const vw = glyph.advanceWidth;
   const vh = asc - desc;
   const copyright = fontToCopyright(font);
-  let svg = `<svg xmlns="http://www.w3.org/2000/svg" ${nameAttr} ${unicodeAttr}
-  ${widthAttr} ${heightAttr} viewBox="0 0 ${vw} ${vh}">
-`;
+  const attrs = [nameAttr, unicodeAttr, widthAttr, heightAttr]
+    .filter((attr) => attr).join(" ");
+  let svg = `<svg xmlns="http://www.w3.org/2000/svg"${
+    attrs ? " " + attrs : ""
+  } viewBox="0 0 ${vw} ${vh}">\n`;
   if (copyright != "") {
-    svg += `  <!--
-${copyright}
-  -->
-`;
+    svg += `<!--\n${copyright}\n-->\n`;
   }
   return svg;
 }
@@ -64,10 +71,12 @@ export function toSVG(font, glyph, options = {}) {
     asc = font.ascender;
   }
   const translateY = options.translateY ?? asc;
-  const d = svgpath(glyph.path.toPathData())
-    .scale(1, -1)
-    .translate(0, translateY)
-    .toString();
+  const d = trimPath(
+    svgpath(glyph.path.toPathData())
+      .scale(1, -1)
+      .translate(0, translateY)
+      .toString(),
+  );
   if (d == "") return undefined;
   const path = `<path d="${d}"/>`;
   return svgHeader(font, glyph, options) + path + "\n</svg>";
@@ -118,33 +127,23 @@ function glyphHeader(font, options) {
     lineGap = font.tables.hhea?.lineGap ?? 0;
   }
   const height = asc - desc + lineGap;
-  let header = `<svg xmlns="http://www.w3.org/2000/svg">
-`;
+  let header = `<svg xmlns="http://www.w3.org/2000/svg">\n`;
   const copyright = fontToCopyright(font);
   if (copyright != "") {
-    header += `<!--
-${copyright}
-  -->
-`;
+    header += `<!--\n${copyright}\n-->\n`;
   }
-  header += `
-  <defs>
-    <font name="${getInfo(font.names.fullName)}"
-      horiz-adv-x="${font.unitsPerEm}" vert-adv-y="${height}" >
-    <font-face font-family="${getInfo(font.names.fontFamily)}" font-weight="400"
-      font-stretch="normal"
-      units-per-em="${font.unitsPerEm}"
-      ascent="${font.ascender}"
-      descent="${font.descender}"/>
-`;
+  const fontName = getInfo(font.names.fullName);
+  const family = getInfo(font.names.fontFamily);
+  header += `<defs><font${fontName ? ` name="${fontName}"` : ""}` +
+    ` horiz-adv-x="${font.unitsPerEm}" vert-adv-y="${height}">` +
+    `<font-face${family ? ` font-family="${family}"` : ""}` +
+    ` units-per-em="${font.unitsPerEm}" ascent="${font.ascender}"` +
+    ` descent="${font.descender}"/>\n`;
   return header;
 }
 
 function glyphFooter() {
-  return `
-    </font>
-  </defs>
-</svg>`;
+  return `</font></defs></svg>`;
 }
 
 export function toSVGFont(font, glyphs, options) {
@@ -153,8 +152,15 @@ export function toSVGFont(font, glyphs, options) {
 }
 
 export function toGlyphTags(font, glyphs, options) {
-  const lineGap = font.tables.hhea?.lineGap ?? 0;
-  const height = font.ascender - font.descender + lineGap;
+  // One glyph per line, no indent: diff-friendly without the
+  // 3-line split. vert-adv-y is font-level only (glyphs inherit
+  // it), glyph-name is dead weight, and horiz-adv-x equal to
+  // unitsPerEm is the <font> default, so all three are omitted.
+  const advAttr = (glyph) =>
+    glyph.advanceWidth === font.unitsPerEm
+      ? ""
+      : ` horiz-adv-x="${glyph.advanceWidth}"`;
+  const dAttr = (d) => d ? ` d="${trimPath(d)}"` : "";
   let svg = "";
   for (let i = 0; i < glyphs.length; i++) {
     const glyph = glyphs[i];
@@ -166,22 +172,16 @@ export function toGlyphTags(font, glyphs, options) {
     const unicode = (glyph.unicode === 34)
       ? "&#34;" // escape '"'
       : String.fromCodePoint(glyph.unicode);
-    const glyphNameAttr = glyph.name ? `glyph-name="${glyph.name}"` : "";
-    svg += `    <glyph ${glyphNameAttr} unicode="${unicode}"
-      horiz-adv-x="${glyph.advanceWidth}" vert-adv-y="${height}"
-      d="${d}"/>
-`;
+    svg += `<glyph unicode="${unicode}"${advAttr(glyph)}${dAttr(d)}/>\n`;
   }
   if (!options.removeLigatures) {
     for (const ligature of parseLigatures(font)) {
       const glyph = glyphs[ligature.by];
       if (!glyph) continue;
       const d = glyph.path.toPathData();
-      const glyphNameAttr = glyph.name ? `glyph-name="${glyph.name}"` : "";
-      svg += `    <glyph ${glyphNameAttr} unicode="${ligature.name}"
-      horiz-adv-x="${glyph.advanceWidth}" vert-adv-y="${height}"
-      d="${d}"/>
-`;
+      svg += `<glyph unicode="${ligature.name}"${advAttr(glyph)}${
+        dAttr(d)
+      }/>\n`;
     }
   }
   if (options.removeNotdef) {
@@ -189,9 +189,7 @@ export function toGlyphTags(font, glyphs, options) {
   } else {
     const notdefGlyph = font.glyphs.get(0);
     const d = notdefGlyph.path.toPathData();
-    const notDef = `    <missing-glyph glyph-name=".notdef"
-      horiz-adv-x="${notdefGlyph.advanceWidth}" vert-adv-y="${height}"
-      d="${d}"/>`;
+    const notDef = `<missing-glyph${advAttr(notdefGlyph)}${dAttr(d)}/>`;
     return svg + notDef;
   }
 }
